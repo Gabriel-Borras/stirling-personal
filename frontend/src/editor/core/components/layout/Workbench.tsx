@@ -17,6 +17,8 @@ import { useViewerPageTool } from "@editor/contexts/viewer/ViewerPageTool";
 import styles from "@editor/components/layout/Workbench.module.css";
 
 import WorkbenchBar from "@editor/components/shared/WorkbenchBar";
+import { DocumentTabBar } from "@editor/components/viewer/DocumentTabBar";
+import { useViewer } from "@editor/contexts/ViewerContext";
 import { useWorkbenchTakeover } from "@editor/components/layout/WorkbenchTakeover";
 import {
   useIsWorkbenchFileDragOver,
@@ -129,6 +131,31 @@ export default function Workbench() {
     !isMobile && !readerMode && !takeover && currentView !== "signing";
   const showRightExpand =
     !isMobile && !readerMode && !takeover && !hideToolPanel;
+
+  const { setActiveFileId } = useViewer();
+  const showDocumentTabs =
+    activeFiles.length >= 2 &&
+    currentView === "viewer" &&
+    !readerMode &&
+    !takeover;
+
+  // When a local PDF is pushed from Windows Explorer into an already-open window,
+  // focus its tab and ensure the viewer workbench is active.
+  useEffect(() => {
+    const onLocalFileOpened = (event: Event) => {
+      const detail = (event as CustomEvent<{ fileId?: string }>).detail;
+      if (!detail?.fileId) return;
+      setActiveFileId(detail.fileId);
+      setCurrentView("viewer");
+    };
+    window.addEventListener("stirling:local-file-opened", onLocalFileOpened);
+    return () => {
+      window.removeEventListener(
+        "stirling:local-file-opened",
+        onLocalFileOpened,
+      );
+    };
+  }, [setActiveFileId, setCurrentView]);
 
   // On the transition, so reading sets the toolbar's start state without locking it.
   const prevReaderModeRef = useRef(readerMode);
@@ -257,6 +284,8 @@ export default function Workbench() {
           <NotificationBell />
         </div>
       )}
+
+      {showDocumentTabs && <DocumentTabBar />}
 
       {showWorkbenchBar && (
         <div className={styles.workbenchBarShell}>

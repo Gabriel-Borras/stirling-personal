@@ -90,6 +90,13 @@ export function ThemeProvider({ children, forcedTheme }: ThemeProviderProps) {
     root.setAttribute("data-theme", colorScheme);
     root.setAttribute("data-app-theme", "custom");
     root.setAttribute("data-accent", "default");
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute(
+        "content",
+        colorScheme === "dark" ? "#141416" : "#f5f4f1",
+      );
+    }
   }, [colorScheme]);
 
   const value = useMemo<ThemeContextType>(
