@@ -19,6 +19,7 @@ const BACKEND_PORT = Number(process.env.STIRLING_BACKEND_PORT) || 8080;
 const LOCAL_TOKEN = crypto.randomBytes(32).toString("hex");
 const LOCAL_FILE_TTL_MS = 10 * 60 * 1000;
 const AGY_MAX_BODY_BYTES = 12 * 1024 * 1024; // 12 MB cap for slide PNG payloads
+const AGY_MODEL = (process.env.STIRLING_AGY_MODEL || "gemini-helium-medium").trim();
 const localFiles = new Map();
 const recentLocalPathsByName = new Map();
 const sseClients = new Set();
@@ -517,13 +518,13 @@ function buildAgyPrompt({
   }
 
   const lines = [
-    "Actúa como un tutor universitario claro, preciso y directo.",
-    "Responde en español, con estructura concisa (viñetas cortas y fórmulas legibles si aplican), sin relleno ni rodeos.",
+    "Escribe una nota de estudio breve en español para pegar sobre un PDF.",
+    "Reglas estrictas: 0 saludos, 0 intros ('Claro', 'Aquí tienes', 'En resumen'), 0 despedidas ni preguntas de cierre, 0 rodeos.",
+    "Empieza directamente con la explicación usando viñetas muy concisas y fórmulas limpias solo si aportan claridad.",
     "",
-    "[CONTEXTO DEL DOCUMENTO]",
-    `- Archivo PDF: ${pdfPath || "(ruta local no disponible)"}`,
-    `- Página actual: ${pageNumber}`,
-    "- Si te falta contexto para responder con rigor (definiciones previas, notación o ejercicios anteriores), consulta otras páginas del PDF indicado.",
+    "[CONTEXTO]",
+    `- PDF: ${pdfPath || "(ruta local no disponible)"} | Página: ${pageNumber}`,
+    "- Solo consulta otras páginas del PDF si es estrictamente imprescindible para evitar un error de notación o definición.",
     "",
   ];
 
@@ -612,6 +613,9 @@ function handleAgyAsk(req, res) {
     const conversationId =
       typeof body?.conversationId === "string" ? body.conversationId.trim() : "";
     const isFollowUp = Boolean(body?.isFollowUp && conversationId);
+    const wantsStream =
+      body?.stream === true ||
+      String(req.headers.accept || "").includes("text/event-stream");
 
     const knownPdfPath = (fileName ? recentLocalPathsByName.get(fileName) : "") || "";
     const pdfPath = knownPdfPath && fs.existsSync(knownPdfPath) ? knownPdfPath : "";
@@ -657,12 +661,15 @@ function handleAgyAsk(req, res) {
     if (pdfPath) {
       agyArgs.push("--add-dir", path.dirname(pdfPath));
     }
+    if (AGY_MODEL) {
+      agyArgs.push("--model", AGY_MODEL);
+    }
     agyArgs.push(
       "--mode",
       "auto",
       "--disable-slash-commands",
       "--output-format",
-      "json",
+      wantsStream ? "stream-json" : "json",
       "--print-timeout",
       "120s",
       "-p",
@@ -695,13 +702,148 @@ function handleAgyAsk(req, res) {
       return safeDeleteSlideCapture(capturePath);
     };
 
+    const sendSseEvent = (payload) => {
+      if (aborted || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (d) => {
-      stdout += d;
-    });
     child.stderr.on("data", (d) => {
       stderr += d;
+    });
+
+    if (wantsStream) {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      res.flushHeaders?.();
+
+      let lineBuffer = "";
+      let streamConvId = conversationId || "";
+      let accumulatedText = "";
+      let finalResult = null;
+
+      const processLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line) return;
+        let evt;
+        try {
+          evt = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (evt.event === "init") {
+          const cid = evt.conversation_id || evt.init?.conversation_id || "";
+          if (cid) {
+            streamConvId = cid;
+            sendSseEvent({ type: "init", conversationId: streamConvId });
+          }
+          return;
+        }
+        if (evt.event === "step_update" && evt.step_update) {
+          const su = evt.step_update;
+          if (su.conversation_id && !streamConvId) {
+            streamConvId = su.conversation_id;
+          }
+          if (
+            su.step_type === "agent_response" &&
+            typeof su.text_delta === "string" &&
+            su.text_delta.length > 0
+          ) {
+            accumulatedText += su.text_delta;
+            sendSseEvent({ type: "delta", delta: su.text_delta });
+          }
+          return;
+        }
+        if (evt.event === "result" && evt.result) {
+          finalResult = evt.result;
+          if (evt.result.conversation_id) {
+            streamConvId = evt.result.conversation_id;
+          }
+        }
+      };
+
+      child.stdout.on("data", (chunk) => {
+        lineBuffer += chunk;
+        let idx;
+        while ((idx = lineBuffer.indexOf("\n")) !== -1) {
+          const line = lineBuffer.slice(0, idx);
+          lineBuffer = lineBuffer.slice(idx + 1);
+          processLine(line);
+        }
+      });
+
+      req.on("close", () => {
+        aborted = true;
+        if (!settled) {
+          settled = true;
+          try {
+            child.kill();
+          } catch {
+            // ignore
+          }
+          cleanup();
+        }
+      });
+
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        const captureDeleted = cleanup();
+        sendSseEvent({
+          type: "error",
+          ok: false,
+          error: `Error ejecutando agy (${agyExe}): ${err?.message || err}`,
+          captureDeleted,
+        });
+        if (!res.writableEnded) res.end();
+      });
+
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        if (lineBuffer.trim()) {
+          processLine(lineBuffer);
+          lineBuffer = "";
+        }
+        const captureDeleted = cleanup();
+        const finalText =
+          (typeof finalResult?.response === "string" && finalResult.response.trim()) ||
+          accumulatedText.trim();
+
+        if (
+          (finalResult && finalResult.status === "SUCCESS" && finalText) ||
+          (code === 0 && finalText)
+        ) {
+          sendSseEvent({
+            type: "done",
+            ok: true,
+            response: finalText,
+            conversationId: streamConvId,
+            captureDeleted,
+          });
+        } else {
+          const errMsg =
+            finalResult?.error ||
+            stderr.trim() ||
+            `agy terminó con código ${code ?? "desconocido"}`;
+          sendSseEvent({
+            type: "error",
+            ok: false,
+            error: errMsg,
+            captureDeleted,
+          });
+        }
+        if (!res.writableEnded) res.end();
+      });
+      return;
+    }
+
+    child.stdout.on("data", (d) => {
+      stdout += d;
     });
 
     req.on("close", () => {

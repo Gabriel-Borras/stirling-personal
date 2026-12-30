@@ -828,7 +828,10 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
 
         const res = await fetch("/__local/agy/ask", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "text/event-stream, application/json",
+          },
           signal: controller.signal,
           body: JSON.stringify({
             mode,
@@ -839,31 +842,123 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
             imageDataUrl,
             conversationId,
             isFollowUp: effectiveFollowUp,
+            stream: true,
           }),
         });
 
-        const payload = (await res.json().catch(() => null)) as
-          | AgyAskApiResponse
-          | null;
+        const contentType = res.headers.get("content-type") || "";
+        let finalResponseText = "";
+        let nextConvId = conversationId;
+        let captureDeleted = false;
 
-        if (!res.ok || !payload?.ok || typeof payload.response !== "string") {
-          const reason =
-            payload?.error ||
-            (res.status === 404
-              ? "Puente local de agy no disponible (abre Stirling-PDF con tu lanzador local)."
-              : `Error del servidor local (HTTP ${res.status}).`);
-          throw new Error(reason);
+        if (res.ok && contentType.includes("text/event-stream") && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = "";
+          let streamedText = "";
+          let doneReceived = false;
+
+          const updateStreamBubble = (text: string) => {
+            setMessages([
+              ...baseMessages,
+              { id: userId, role: "user", content: effectivePrompt },
+              { id: assistantId, role: "assistant", content: text },
+            ]);
+            setPopupRect((prev) => clampPopupRect(prev));
+            setStage("response");
+          };
+
+          const handleSseBlock = (block: string) => {
+            const dataLines = block
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trim());
+            if (dataLines.length === 0) return;
+            let evt: {
+              type?: string;
+              delta?: string;
+              response?: string;
+              conversationId?: string;
+              captureDeleted?: boolean;
+              error?: string;
+            };
+            try {
+              evt = JSON.parse(dataLines.join("\n"));
+            } catch {
+              return;
+            }
+            if (evt.type === "init" && evt.conversationId) {
+              nextConvId = evt.conversationId;
+              setConversationId(nextConvId);
+              return;
+            }
+            if (evt.type === "delta" && typeof evt.delta === "string") {
+              streamedText += evt.delta;
+              updateStreamBubble(streamedText);
+              return;
+            }
+            if (evt.type === "done") {
+              doneReceived = true;
+              finalResponseText =
+                (typeof evt.response === "string" && evt.response.trim()) ||
+                streamedText.trim();
+              if (evt.conversationId) {
+                nextConvId = evt.conversationId;
+              }
+              captureDeleted = Boolean(evt.captureDeleted);
+              return;
+            }
+            if (evt.type === "error") {
+              throw new Error(evt.error || "Error ejecutando agy.");
+            }
+          };
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
+            let sepIdx: number;
+            while ((sepIdx = sseBuffer.indexOf("\n\n")) !== -1) {
+              const block = sseBuffer.slice(0, sepIdx);
+              sseBuffer = sseBuffer.slice(sepIdx + 2);
+              handleSseBlock(block);
+            }
+          }
+          if (sseBuffer.trim()) {
+            handleSseBlock(sseBuffer);
+          }
+          if (!doneReceived && !finalResponseText) {
+            finalResponseText = streamedText.trim();
+          }
+          if (!finalResponseText) {
+            throw new Error("agy no devolvió ninguna respuesta.");
+          }
+        } else {
+          const payload = (await res.json().catch(() => null)) as
+            | AgyAskApiResponse
+            | null;
+
+          if (!res.ok || !payload?.ok || typeof payload.response !== "string") {
+            const reason =
+              payload?.error ||
+              (res.status === 404
+                ? "Puente local de agy no disponible (abre Stirling-PDF con tu lanzador local)."
+                : `Error del servidor local (HTTP ${res.status}).`);
+            throw new Error(reason);
+          }
+
+          finalResponseText = payload.response;
+          nextConvId = payload.conversationId || conversationId;
+          captureDeleted = Boolean(payload.captureDeleted);
         }
 
-        const nextConvId = payload.conversationId || conversationId;
-        const captureDeleted = Boolean(payload.captureDeleted);
         const finalMessages: AskAgyNoteMessage[] = [
           ...baseMessages,
           { id: userId, role: "user", content: effectivePrompt },
           {
             id: assistantId,
             role: "assistant",
-            content: payload.response,
+            content: finalResponseText,
             captureDeleted,
           },
         ];
