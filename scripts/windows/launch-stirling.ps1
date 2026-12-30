@@ -1,3 +1,8 @@
+param(
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$FilePaths = @()
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -8,6 +13,7 @@ $Url = "http://127.0.0.1:$Port"
 $ServerScript = Join-Path $PSScriptRoot 'serve-dist.mjs'
 $DistIndex = Join-Path $RepoRoot 'frontend\dist\index.html'
 $ProfileDir = Join-Path $RepoRoot '.stirling-app-profile'
+$LocalTokenFile = Join-Path $ProfileDir '.local-token'
 
 function Test-ServerReady {
     param([string]$TargetUrl)
@@ -50,6 +56,58 @@ function Find-ChromiumBrowser {
     return $null
 }
 
+function Register-LocalFiles {
+    param(
+        [string]$TargetUrl,
+        [string[]]$Paths
+    )
+
+    $ids = @()
+    if (-not $Paths -or $Paths.Count -eq 0) {
+        return $ids
+    }
+    if (-not (Test-Path -LiteralPath $LocalTokenFile)) {
+        return $ids
+    }
+
+    $token = (Get-Content -LiteralPath $LocalTokenFile -Raw -Encoding UTF8).Trim()
+    if (-not $token) {
+        return $ids
+    }
+
+    foreach ($rawPath in $Paths) {
+        if (-not $rawPath) { continue }
+        $resolved = $null
+        try {
+            $resolved = (Resolve-Path -LiteralPath $rawPath -ErrorAction Stop).ProviderPath
+        } catch {
+            continue
+        }
+        if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+            continue
+        }
+
+        $json = @{ path = $resolved } | ConvertTo-Json -Compress
+        $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+        try {
+            $resp = Invoke-RestMethod `
+                -Uri "$TargetUrl/__local/open" `
+                -Method Post `
+                -Headers @{ 'x-stirling-local-token' = $token } `
+                -ContentType 'application/json; charset=utf-8' `
+                -Body $bodyBytes `
+                -TimeoutSec 5
+            if ($resp -and $resp.id) {
+                $ids += [string]$resp.id
+            }
+        } catch {
+            # Ignore failed registrations and still open the app
+        }
+    }
+
+    return $ids
+}
+
 $ServerProcess = $null
 
 try {
@@ -87,13 +145,34 @@ try {
         }
     }
 
+    $TargetLaunchUrl = $Url
+    $RegisteredIds = @(Register-LocalFiles -TargetUrl $Url -Paths $FilePaths)
+    if ($RegisteredIds.Count -gt 0) {
+        $EncodedIds = ($RegisteredIds | ForEach-Object { [Uri]::EscapeDataString($_) }) -join ','
+        $TargetLaunchUrl = "$Url/editor?localFile=$EncodedIds"
+    }
+
     $BrowserExe = Find-ChromiumBrowser
     if (-not $BrowserExe) {
         throw 'Could not find Microsoft Edge (msedge.exe) or Google Chrome (chrome.exe).'
     }
 
+    # Warm up shared agy server in the background (if installed) to avoid cold starts
+    try {
+        $agyExe = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
+        if (-not (Test-Path -LiteralPath $agyExe)) {
+            $agyCmd = Get-Command agy -ErrorAction SilentlyContinue
+            $agyExe = if ($agyCmd) { $agyCmd.Source } else { $null }
+        }
+        if ($agyExe) {
+            Start-Process -FilePath $agyExe -ArgumentList 'server','start' -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+        }
+    } catch {
+        # Non-fatal: agy CLI still works in embedded mode
+    }
+
     $BrowserArgs = @(
-        "--app=$Url",
+        "--app=$TargetLaunchUrl",
         "--user-data-dir=`"$ProfileDir`"",
         '--window-size=1360,860',
         '--no-first-run',

@@ -23,6 +23,7 @@ import {
 import { getFirstPageAspectRatioFromStub } from "@editor/utils/pageMetadata";
 import { useDocumentReady } from "@editor/components/viewer/hooks/useDocumentReady";
 import { useViewerPageTool } from "@editor/contexts/viewer/ViewerPageTool";
+import { getSavedTabPosition } from "@editor/components/viewer/viewerTabPositions";
 import { useIsMobile } from "@editor/hooks/useIsMobile";
 import {
   preferencesService,
@@ -212,7 +213,11 @@ function ZoomAPIBridgeInner({
       return;
     }
 
-    if (hasSetInitialZoom.current || explicitFitRef.current) {
+    if (
+      hasSetInitialZoom.current ||
+      explicitFitRef.current ||
+      getSavedTabPosition(activeFileRootId)
+    ) {
       return;
     }
 

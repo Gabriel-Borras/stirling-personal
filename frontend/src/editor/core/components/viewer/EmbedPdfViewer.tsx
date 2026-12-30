@@ -79,6 +79,10 @@ import { alert } from "@editor/components/toast";
 import { useDamagedFileRepair } from "@editor/contexts/DamagedFileRepairContext";
 import { useViewerPageTool } from "@editor/contexts/viewer/ViewerPageTool";
 import { useIsMobile } from "@editor/hooks/useIsMobile";
+import {
+  getSavedTabPosition,
+  saveTabPosition,
+} from "@editor/components/viewer/viewerTabPositions";
 import "@editor/tools/pdfTextEditor/components/EditorTopBar.css";
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -164,11 +168,14 @@ const EmbedPdfViewerContent = ({
     zoomActions,
     scrollActions,
     panActions,
+    spreadActions,
     rotationActions,
     getScrollState,
     getSpreadState,
     getZoomState,
+    registerImmediateScrollUpdate,
     registerImmediateZoomUpdate,
+    registerImmediateSpreadUpdate,
     registerImmediateRotationUpdate,
     getRotationState,
     zoomRestorePendingRef,
@@ -1487,6 +1494,8 @@ const EmbedPdfViewerContent = ({
         historyRevisionRef.current = 0;
         savedHistoryRevisionRef.current = 0;
       },
+      requiresConfirmation: () =>
+        (redactionTrackerRef.current?.getPendingCount() ?? 0) > 0,
     });
     return () => unregisterNavigationWarningHandlers();
   }, [
@@ -1510,6 +1519,281 @@ const EmbedPdfViewerContent = ({
   }, []);
 
   // Carry the reading position across an in-place reload; a genuinely different
+  const tabRestoreInProgressRef = useRef(false);
+
+  const captureCurrentTabPosition = useCallback(
+    (rootId: string) => {
+      if (tabRestoreInProgressRef.current) return;
+      const currentScroll = getScrollState();
+      if (currentScroll.totalPages < 1) return;
+      const page = currentScroll.currentPage || lastKnownScrollPageRef.current;
+      if (page < 1) return;
+
+      let offsetPx: number | null = null;
+      let offsetFraction: number | null = null;
+      let pageHeight: number | null = null;
+      const pageEl = document.querySelector<HTMLElement>(
+        `[data-page-index="${page - 1}"]`,
+      );
+      const scroller = findScrollableAncestor(pageEl);
+      if (pageEl && scroller) {
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        const pageTopInContent =
+          pageEl.getBoundingClientRect().top - scrollerTop + scroller.scrollTop;
+        offsetPx = scroller.scrollTop - pageTopInContent;
+        pageHeight = pageEl.clientHeight;
+        offsetFraction = pageHeight > 0 ? offsetPx / pageHeight : 0;
+      }
+
+      const zoom = getZoomState();
+      const zoomLevel: ZoomLevel | null =
+        zoom.level === ZoomMode.FitWidth || zoom.level === ZoomMode.FitPage
+          ? zoom.level
+          : typeof zoom.currentZoom === "number" && zoom.currentZoom > 0
+            ? zoom.currentZoom
+            : (zoom.level ?? null);
+
+      saveTabPosition(rootId, {
+        page,
+        offsetPx,
+        offsetFraction,
+        pageHeight,
+        zoom: zoomLevel,
+        spread: getSpreadState().spreadMode ?? null,
+        rotation: getRotationState().rotation ?? null,
+      });
+    },
+    [getScrollState, getZoomState, getSpreadState, getRotationState],
+  );
+
+  // Continuously save reading position for the active tab (page, exact offset, zoom, spread, rotation).
+  useEffect(() => {
+    const root = currentFileRootId ?? null;
+    if (!root || isCurrentFileEncrypted) return;
+
+    let rafId: number | null = null;
+    const scheduleCapture = () => {
+      if (tabRestoreInProgressRef.current || rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        captureCurrentTabPosition(root);
+      });
+    };
+
+    const unsubScroll = registerImmediateScrollUpdate(scheduleCapture);
+    const unsubZoom = registerImmediateZoomUpdate(scheduleCapture);
+    const unsubSpread = registerImmediateSpreadUpdate(scheduleCapture);
+    const unsubRotation = registerImmediateRotationUpdate(scheduleCapture);
+
+    const onDomScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.querySelector("[data-page-index]")
+      ) {
+        scheduleCapture();
+      }
+    };
+    document.addEventListener("scroll", onDomScroll, {
+      capture: true,
+      passive: true,
+    });
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      unsubScroll();
+      unsubZoom();
+      unsubSpread();
+      unsubRotation();
+      document.removeEventListener("scroll", onDomScroll, true);
+    };
+  }, [
+    currentFileRootId,
+    isCurrentFileEncrypted,
+    captureCurrentTabPosition,
+    registerImmediateScrollUpdate,
+    registerImmediateZoomUpdate,
+    registerImmediateSpreadUpdate,
+    registerImmediateRotationUpdate,
+  ]);
+
+  // Restore saved reading position when switching back to a previously viewed tab.
+  useLayoutEffect(() => {
+    const root = currentFileRootId ?? null;
+    if (!root || isCurrentFileEncrypted) {
+      tabRestoreInProgressRef.current = false;
+      return;
+    }
+
+    const saved = getSavedTabPosition(root);
+    if (!saved) {
+      tabRestoreInProgressRef.current = false;
+      return;
+    }
+
+    tabRestoreInProgressRef.current = true;
+    if (saved.zoom !== null) {
+      zoomRestorePendingRef.current = true;
+    }
+    let cancelled = false;
+    let rafId: number | null = null;
+    let appliedRotationAndSpread = false;
+    let zoomRequestCooldown = 0;
+    let settledFrames = 0;
+    const deadline = performance.now() + 10_000;
+
+    const zoomMatchesSaved = (): boolean => {
+      if (saved.zoom === null) return true;
+      const state = getZoomState();
+      if (typeof saved.zoom === "number") {
+        return (
+          typeof state.currentZoom === "number" &&
+          Math.abs(state.currentZoom - saved.zoom) < 0.01
+        );
+      }
+      return state.level === saved.zoom;
+    };
+
+    const release = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      tabRestoreInProgressRef.current = false;
+      if (zoomRestorePendingRef.current) {
+        settleZoomRestore();
+      }
+      detachUserCancel();
+    };
+
+    const onUserIntent = () => release();
+    const cancelEvents = ["wheel", "pointerdown", "touchstart", "keydown"];
+    for (const name of cancelEvents) {
+      window.addEventListener(name, onUserIntent, { passive: true });
+    }
+    const detachUserCancel = () => {
+      for (const name of cancelEvents) {
+        window.removeEventListener(name, onUserIntent);
+      }
+    };
+
+    const step = () => {
+      if (cancelled) return;
+      if (performance.now() > deadline) {
+        release();
+        return;
+      }
+
+      const currentScroll = getScrollState();
+      if (currentScroll.totalPages < 1) {
+        rafId = requestAnimationFrame(step);
+        return;
+      }
+
+      if (!appliedRotationAndSpread) {
+        appliedRotationAndSpread = true;
+        if (
+          saved.rotation !== null &&
+          saved.rotation !== getRotationState().rotation
+        ) {
+          rotationActions.setRotation(saved.rotation);
+        }
+        if (
+          saved.spread !== null &&
+          saved.spread !== getSpreadState().spreadMode
+        ) {
+          spreadActions.setSpreadMode(saved.spread);
+        }
+      }
+
+      if (saved.zoom !== null && !zoomMatchesSaved()) {
+        if (zoomRequestCooldown <= 0) {
+          zoomActions.requestZoom(saved.zoom);
+          zoomRequestCooldown = 4;
+        } else {
+          zoomRequestCooldown--;
+        }
+        settledFrames = 0;
+        rafId = requestAnimationFrame(step);
+        return;
+      }
+
+      const targetPage = Math.min(saved.page, currentScroll.totalPages);
+      const pageEl = document.querySelector<HTMLElement>(
+        `[data-page-index="${targetPage - 1}"]`,
+      );
+      if (!pageEl) {
+        scrollActions.scrollToPage(targetPage, "instant");
+        rafId = requestAnimationFrame(step);
+        return;
+      }
+
+      const scroller = findScrollableAncestor(pageEl);
+      if (!scroller) {
+        rafId = requestAnimationFrame(step);
+        return;
+      }
+
+      if (saved.offsetPx !== null && saved.offsetFraction !== null) {
+        const heightChanged =
+          saved.pageHeight !== null &&
+          Math.abs(pageEl.clientHeight - saved.pageHeight) > 1;
+        const offset = heightChanged
+          ? saved.offsetFraction * pageEl.clientHeight
+          : saved.offsetPx;
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        const pageTopInContent =
+          pageEl.getBoundingClientRect().top - scrollerTop + scroller.scrollTop;
+        const targetTop = Math.max(0, pageTopInContent + offset);
+        if (Math.abs(scroller.scrollTop - targetTop) > 1.5) {
+          scroller.scrollTop = targetTop;
+          settledFrames = 0;
+        } else {
+          settledFrames++;
+        }
+      } else {
+        if (currentScroll.currentPage !== targetPage) {
+          scrollActions.scrollToPage(targetPage, "instant");
+          settledFrames = 0;
+        } else {
+          settledFrames++;
+        }
+      }
+
+      if (settledFrames >= 4) {
+        release();
+      } else {
+        rafId = requestAnimationFrame(step);
+      }
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => {
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      tabRestoreInProgressRef.current = false;
+      if (zoomRestorePendingRef.current) {
+        settleZoomRestore();
+      }
+      detachUserCancel();
+    };
+  }, [
+    currentFileRootId,
+    isCurrentFileEncrypted,
+    getScrollState,
+    getSpreadState,
+    getRotationState,
+    getZoomState,
+    scrollActions,
+    zoomActions,
+    spreadActions,
+    rotationActions,
+    zoomRestorePendingRef,
+    settleZoomRestore,
+  ]);
+
   // document starts fresh.
   const previousDocumentRef = useRef<{
     root: string | null;
