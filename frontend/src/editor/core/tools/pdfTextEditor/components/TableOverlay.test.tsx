@@ -294,4 +294,159 @@ describe("a table being edited", () => {
     expect(toolbar.dataset.placement).toBe("above");
     expect(parseFloat(toolbar.style.left)).toBeLessThan(99);
   });
+
+  it("exposes full-height column handles including the left edge and shrinks columns via the width editor", () => {
+    const dispatch = vi.fn();
+    const table: TableSnapshot = {
+      ...TABLE,
+      rows: 2,
+      cols: 2,
+      colEdges: [100, 200, 300],
+      rowEdges: [500, 480, 460],
+      ruled: false,
+    };
+    render(
+      <MantineProvider env="test">
+        <TableOverlay
+          page={{ ...PAGE, runs: [], tables: [table] }}
+          transform={DisplayTransform.identity(612, 792)}
+          scale={1}
+          store={{ dispatch } as unknown as EditorStore}
+        />
+      </MantineProvider>,
+    );
+
+    const h0 = screen.getByTestId("pdf-editor-table-col-handle-t1-0");
+    const h1 = screen.getByTestId("pdf-editor-table-col-handle-t1-1");
+    expect(h0.style.top).toBe("0px");
+    expect(parseFloat(h1.style.height)).toBeGreaterThan(40);
+
+    fireEvent.click(screen.getByTestId("pdf-editor-table-col-sizes-toggle-t1"));
+    expect(screen.getByTestId("pdf-editor-table-col-sizes-t1")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("pdf-editor-table-col-dec-t1-0"));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0]).toMatchObject({
+      type: "resize-table",
+      edit: { kind: "col-width", index: 0, width: 90 },
+    });
+
+    const input = screen.getByTestId(
+      "pdf-editor-table-col-input-t1-1",
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "65" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.mock.calls[1][0]).toMatchObject({
+      type: "resize-table",
+      edit: { kind: "col-width", index: 1, width: 65 },
+    });
+
+    fireEvent.click(screen.getByTestId("pdf-editor-table-col-equalize-t1"));
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(dispatch.mock.calls[2][0]).toMatchObject({
+      type: "resize-table",
+      edit: { kind: "col-equalize" },
+    });
+  });
+
+  it("exposes full-width row handles including the top edge and edits row heights via the toolbar", () => {
+    const dispatch = vi.fn();
+    const table: TableSnapshot = {
+      ...TABLE,
+      rows: 2,
+      cols: 2,
+      colEdges: [100, 200, 300],
+      rowEdges: [500, 470, 440],
+      bounds: { x: 100, y: 440, width: 200, height: 60 },
+      ruled: false,
+    };
+    render(
+      <MantineProvider env="test">
+        <TableOverlay
+          page={{ ...PAGE, runs: [], tables: [table] }}
+          transform={DisplayTransform.identity(612, 792)}
+          scale={1}
+          store={{ dispatch } as unknown as EditorStore}
+        />
+      </MantineProvider>,
+    );
+
+    const rh0 = screen.getByTestId("pdf-editor-table-row-handle-t1-0");
+    const rh1 = screen.getByTestId("pdf-editor-table-row-handle-t1-1");
+    expect(rh0.style.left).toBe("-12px");
+    expect(parseFloat(rh1.style.width)).toBeGreaterThan(200);
+
+    fireEvent.click(screen.getByTestId("pdf-editor-table-row-sizes-toggle-t1"));
+    expect(screen.getByTestId("pdf-editor-table-row-sizes-t1")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("pdf-editor-table-row-dec-t1-0"));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0]).toMatchObject({
+      type: "resize-table",
+      edit: { kind: "row-height", index: 0, height: 20 },
+    });
+
+    const input = screen.getByTestId(
+      "pdf-editor-table-row-input-t1-1",
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "16" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.mock.calls[1][0]).toMatchObject({
+      type: "resize-table",
+      edit: { kind: "row-height", index: 1, height: 16 },
+    });
+
+    fireEvent.click(screen.getByTestId("pdf-editor-table-row-equalize-t1"));
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(dispatch.mock.calls[2][0]).toMatchObject({
+      type: "resize-table",
+      edit: { kind: "row-equalize" },
+    });
+  });
+
+  it("keeps tiny table handles in outside margin strips and completes window-tracked drags cleanly", () => {
+    const dispatch = vi.fn();
+    const tiny: TableSnapshot = {
+      ...TABLE,
+      rows: 3,
+      cols: 3,
+      colEdges: [100, 108, 116, 124],
+      rowEdges: [500, 492, 484, 476],
+      bounds: { x: 100, y: 476, width: 24, height: 24 },
+      ruled: false,
+    };
+    render(
+      <MantineProvider env="test">
+        <TableOverlay
+          page={{ ...PAGE, runs: [], tables: [tiny] }}
+          transform={DisplayTransform.identity(612, 792)}
+          scale={1}
+          store={{ dispatch } as unknown as EditorStore}
+        />
+      </MantineProvider>,
+    );
+
+    const ch1 = screen.getByTestId("pdf-editor-table-col-handle-t1-1");
+    const rh1 = screen.getByTestId("pdf-editor-table-row-handle-t1-1");
+    expect(ch1.style.top).toBe("24px");
+    expect(ch1.style.height).toBe("12px");
+    expect(rh1.style.left).toBe("-12px");
+    expect(rh1.style.width).toBe("12px");
+
+    fireEvent.pointerDown(ch1, { button: 0, clientX: 108, clientY: 320 });
+    fireEvent.pointerMove(window, { clientX: 148, clientY: 320 });
+    fireEvent.pointerUp(window, { clientX: 148, clientY: 320 });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0]).toMatchObject({
+      type: "resize-table",
+      edit: { kind: "col-size", index: 1, x: 148 },
+    });
+
+    fireEvent.click(screen.getByTestId("pdf-editor-table-col-sizes-toggle-t1"));
+    expect(screen.getByTestId("pdf-editor-table-col-sizes-t1")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("pdf-editor-table-col-sizes-t1")).toBeNull();
+  });
 });

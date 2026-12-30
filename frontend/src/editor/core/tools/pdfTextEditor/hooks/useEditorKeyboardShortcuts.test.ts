@@ -170,3 +170,54 @@ describe("Backspace and Undo focus safety", () => {
     }
   });
 });
+
+describe("Duplicate shortcut (Ctrl+D)", () => {
+  test("triggers onDuplicate for runs, images, and shapes, and ignores empty or form-field focus", () => {
+    const selection = {
+      value: {
+        runIds: [] as string[],
+        imageIds: ["p0-i0"],
+        shapeIds: [] as string[],
+      },
+    };
+    const store = {
+      selection,
+      getState: () => ({ pageCount: 1 }),
+    } as unknown as EditorStore;
+    const cbs = {
+      store,
+      onUndo: vi.fn(),
+      onRedo: vi.fn(),
+      onSave: vi.fn(),
+      onDelete: vi.fn(),
+      onDuplicate: vi.fn(),
+      onSelectAll: vi.fn(),
+      onToggleHelp: vi.fn(),
+      onOpenFind: vi.fn(),
+      onFindNext: vi.fn(),
+      onEscape: vi.fn(),
+      onMergeSelection: vi.fn(),
+      onToggleBold: vi.fn(),
+      onToggleItalic: vi.fn(),
+    };
+    renderHook(() => useEditorKeyboardShortcuts(cbs));
+
+    press("d", { ctrlKey: true });
+    expect(cbs.onDuplicate).toHaveBeenCalledTimes(1);
+
+    selection.value = { runIds: [], imageIds: [], shapeIds: ["p0-s0"] };
+    press("D", { metaKey: true });
+    expect(cbs.onDuplicate).toHaveBeenCalledTimes(2);
+
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    press("d", { ctrlKey: true });
+    expect(cbs.onDuplicate).toHaveBeenCalledTimes(2);
+    input.blur();
+
+    selection.value = { runIds: [], imageIds: [], shapeIds: [] };
+    press("d", { ctrlKey: true });
+    expect(cbs.onDuplicate).toHaveBeenCalledTimes(2);
+  });
+});

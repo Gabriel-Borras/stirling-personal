@@ -1084,4 +1084,126 @@ describe("table commands (fake PDFium)", () => {
     expect(doc._objs.get(extraPtr)!.dx).toBeCloseTo(before + 30, 5);
     expect(doc._objs.get(extraPtr)!.dy).toBeCloseTo(-20, 5);
   });
+
+  it("edits individual column widths, left edge, and equalizes columns reversibly", () => {
+    const insert = new InsertTableCommand({
+      pageIndex: 0,
+      x: 100,
+      y: 700,
+      width: 300,
+      height: 90,
+      rows: 2,
+      cols: 3,
+    });
+    insert.apply(doc);
+    const tableId = insert.insertedTableId!;
+    new FillTableCellCommand({ tableId, row: 0, col: 2, text: "End" }).apply(
+      doc,
+    );
+    const model = page.tables[0];
+    const runId = model.cellRuns[0][2]!;
+    const xBefore = page.findRun(runId)!.bounds.x;
+
+    const history = new HistoryStack();
+    history.execute(
+      new ResizeTableCommand({
+        tableId,
+        edit: { kind: "col-width", index: 1, width: 50 },
+      }),
+      doc,
+    );
+    expect(model.colEdges).toEqual([100, 200, 250, 350]);
+    expect(page.findRun(runId)!.bounds.x).toBeCloseTo(xBefore - 50, 5);
+
+    history.execute(
+      new ResizeTableCommand({
+        tableId,
+        edit: { kind: "col-start", x: 130 },
+      }),
+      doc,
+    );
+    expect(model.colEdges).toEqual([130, 200, 250, 350]);
+
+    history.execute(
+      new ResizeTableCommand({
+        tableId,
+        edit: { kind: "col-equalize" },
+      }),
+      doc,
+    );
+    expect(model.colEdges[0]).toBeCloseTo(130, 5);
+    expect(model.colEdges[3]).toBeCloseTo(350, 5);
+    const w0 = model.colEdges[1] - model.colEdges[0];
+    const w1 = model.colEdges[2] - model.colEdges[1];
+    const w2 = model.colEdges[3] - model.colEdges[2];
+    expect(w0).toBeCloseTo(w1, 5);
+    expect(w1).toBeCloseTo(w2, 5);
+
+    history.undo(doc);
+    history.undo(doc);
+    history.undo(doc);
+    expect(model.colEdges).toEqual([100, 200, 300, 400]);
+    expect(page.findRun(runId)!.bounds.x).toBeCloseTo(xBefore, 5);
+  });
+
+  it("edits individual row heights, top edge, and equalizes rows reversibly", () => {
+    const insert = new InsertTableCommand({
+      pageIndex: 0,
+      x: 100,
+      y: 700,
+      width: 300,
+      height: 90,
+      rows: 3,
+      cols: 2,
+    });
+    insert.apply(doc);
+    const tableId = insert.insertedTableId!;
+    new FillTableCellCommand({ tableId, row: 2, col: 0, text: "Bottom" }).apply(
+      doc,
+    );
+    const model = page.tables[0];
+    const runId = model.cellRuns[2][0]!;
+    const yBefore = page.findRun(runId)!.bounds.y;
+
+    const history = new HistoryStack();
+    history.execute(
+      new ResizeTableCommand({
+        tableId,
+        edit: { kind: "row-height", index: 1, height: 15 },
+      }),
+      doc,
+    );
+    expect(model.rowEdges).toEqual([700, 670, 655, 625]);
+    expect(page.findRun(runId)!.bounds.y).toBeCloseTo(yBefore + 15, 5);
+
+    history.execute(
+      new ResizeTableCommand({
+        tableId,
+        edit: { kind: "row-start", y: 690 },
+      }),
+      doc,
+    );
+    expect(model.rowEdges).toEqual([690, 670, 655, 625]);
+
+    history.execute(
+      new ResizeTableCommand({
+        tableId,
+        edit: { kind: "row-equalize" },
+      }),
+      doc,
+    );
+    expect(model.rowEdges[0]).toBeCloseTo(690, 5);
+    expect(model.rowEdges[3]).toBeCloseTo(625, 5);
+    const h0 = model.rowEdges[0] - model.rowEdges[1];
+    const h1 = model.rowEdges[1] - model.rowEdges[2];
+    const h2 = model.rowEdges[2] - model.rowEdges[3];
+    expect(h0).toBeCloseTo(h1, 5);
+    expect(h1).toBeCloseTo(h2, 5);
+
+    history.undo(doc);
+    history.undo(doc);
+    history.undo(doc);
+    expect(model.rowEdges).toEqual([700, 670, 640, 610]);
+    expect(page.findRun(runId)!.bounds.y).toBeCloseTo(yBefore, 5);
+  });
 });

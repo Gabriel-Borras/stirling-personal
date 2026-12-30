@@ -1044,7 +1044,10 @@ const FileSidebar = forwardRef<HTMLDivElement, FileSidebarProps>(
         const isCurrentlyViewed = workbenchFileId === viewedWorkbenchId;
         if (isCurrentlyViewed) {
           requestNavigation(() => {
-            void fileActions.removeFiles([workbenchFileId], false);
+            const idToClose =
+              (viewedWorkbenchIdRef.current as FileId | null) ??
+              workbenchFileId;
+            void fileActions.removeFiles([idToClose], false);
           });
           return;
         }
@@ -1072,6 +1075,8 @@ const FileSidebar = forwardRef<HTMLDivElement, FileSidebarProps>(
     // Which file is currently open in the viewer - stable ID, never index-derived.
     const viewedWorkbenchId =
       currentWorkbench === "viewer" ? activeFileId : null;
+    const viewedWorkbenchIdRef = useRef(viewedWorkbenchId);
+    viewedWorkbenchIdRef.current = viewedWorkbenchId;
 
     const handleEyeClick = useStableCallback(
       async (fileId: FileId, _e: React.MouseEvent) => {

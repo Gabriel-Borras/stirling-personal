@@ -133,4 +133,25 @@ describe("QuickTextStore", () => {
     }
     expect(store.getSnapshot().boxes[0].fontSizePt).toBe(MAX_FONT_SIZE_PT);
   });
+
+  it("duplicates the selected box with style and undo support", () => {
+    const store = new QuickTextStore();
+    const box = store.addBox(0, 0.2, 0.3);
+    store.updateText(box.id, "Copy me");
+    store.toggleBold(box.id);
+
+    const copy = store.duplicateBox(box.id);
+    expect(copy).not.toBeNull();
+    expect(store.getSnapshot().boxes).toHaveLength(2);
+    expect(copy!.text).toBe("Copy me");
+    expect(copy!.bold).toBe(true);
+    expect(copy!.xRatio).toBeCloseTo(0.22);
+    expect(copy!.yRatio).toBeCloseTo(0.32);
+    expect(store.getSnapshot().activeBoxId).toBe(copy!.id);
+
+    store.undo();
+    expect(store.getSnapshot().boxes).toHaveLength(1);
+    store.redo();
+    expect(store.getSnapshot().boxes).toHaveLength(2);
+  });
 });

@@ -150,13 +150,28 @@ export default function PdfTextEditor(_props: BaseToolProps) {
     },
     [store, pinWorkbench, setOpenedFileName, setSourceFile],
   );
+  // A forward ref avoids a declaration cycle between useAutoLoadFile and saveBeforeLeaving.
+  const saveBeforeLeavingRef = useRef<() => Promise<void>>(() =>
+    Promise.resolve(),
+  );
+  const autoSaveBeforeSwitch = useCallback(
+    () => saveBeforeLeavingRef.current(),
+    [],
+  );
   const {
     adopt: adoptFile,
     cancel: cancelAutoLoad,
     pendingSwitch,
     confirmSwitch,
     cancelSwitch,
-  } = useAutoLoadFile(load, handleFileChosen, sourceFileId, applying, state);
+  } = useAutoLoadFile(
+    load,
+    handleFileChosen,
+    sourceFileId,
+    applying,
+    state,
+    autoSaveBeforeSwitch,
+  );
 
   // The active file is the one being edited, including the new one a save
   // writes in place of the original.
@@ -371,6 +386,7 @@ export default function PdfTextEditor(_props: BaseToolProps) {
     // doSave reports its failures in the editor; the prompt must stay open.
     if (store.getState().dirty) throw new Error("Edits not saved");
   }, [store, doSave, unackedRisks]);
+  saveBeforeLeavingRef.current = saveBeforeLeaving;
 
   const handleCancelSaveRisk = useCallback(() => {
     setSaveRisks(null);
@@ -625,7 +641,7 @@ export default function PdfTextEditor(_props: BaseToolProps) {
     onRedo: useCallback(() => store.redo(), [store]),
     onSave: handleSave,
     onDelete: sel.deleteSelection,
-    onDuplicate: sel.duplicateFirstSelected,
+    onDuplicate: sel.duplicateSelection,
     onSelectAll: useCallback(() => {
       // Pages past the eager window hold no runs until they scroll into view,
       // so reading the model as-is would select only part of the document.

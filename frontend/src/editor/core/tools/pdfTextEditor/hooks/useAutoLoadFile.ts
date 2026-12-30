@@ -58,6 +58,7 @@ export function useAutoLoadFile(
   /** Saving is swapping the workbench file under us; do not re-pick mid-swap. */
   hold: boolean,
   editor: EditorLoadState,
+  onBeforeSwitch?: () => Promise<void>,
 ): AutoLoad {
   const navigationState = useNavigationState();
   const { selectedFiles } = useFileSelection();
@@ -83,6 +84,17 @@ export function useAutoLoadFile(
   const [pendingSwitch, setPendingSwitch] = useState<File | null>(null);
   const lastKeyRef = useRef<string | null>(null);
   const cancelledKeyRef = useRef<string | null>(null);
+  const autoSwitchingRef = useRef(false);
+  const unmountedRef = useRef(false);
+  const onBeforeSwitchRef = useRef(onBeforeSwitch);
+  onBeforeSwitchRef.current = onBeforeSwitch;
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
   const cancel = useCallback((file: File) => {
     cancelledKeyRef.current = fileKey(file);
   }, []);
@@ -128,6 +140,27 @@ export function useAutoLoadFile(
       return;
     }
     if (editor.hasDocument && editor.dirty && !documentGone) {
+      const saveBeforeSwitch = onBeforeSwitchRef.current;
+      if (saveBeforeSwitch) {
+        if (autoSwitchingRef.current) return;
+        autoSwitchingRef.current = true;
+        void Promise.resolve()
+          .then(() => saveBeforeSwitch())
+          .then(() => {
+            if (unmountedRef.current) return;
+            setPendingSwitch(null);
+            open(target);
+          })
+          .catch(() => {
+            if (unmountedRef.current) return;
+            cancelledKeyRef.current = key;
+            if (currentFileId) setActiveFileId(currentFileId);
+          })
+          .finally(() => {
+            autoSwitchingRef.current = false;
+          });
+        return;
+      }
       setPendingSwitch(target);
       return;
     }
@@ -143,6 +176,8 @@ export function useAutoLoadFile(
     editor.error,
     editor.dirty,
     documentGone,
+    currentFileId,
+    setActiveFileId,
     load,
     open,
   ]);

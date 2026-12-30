@@ -142,3 +142,68 @@ it("ignores selection changes while a document is open", () => {
   view.rerender({ id: first.fileId, state: { ...open } });
   expect(load).toHaveBeenCalledOnce();
 });
+
+it("auto-saves and opens the next file when onBeforeSwitch resolves", async () => {
+  const first = files.selected[0];
+  const second = createStirlingFile(new File(["two"], "second.pdf"));
+  files.all = [first, second];
+  viewer.activeFileId = first.fileId;
+  const load = vi.fn();
+  const onBeforeSwitch = vi.fn().mockResolvedValue(undefined);
+
+  const view = renderHook(
+    ({ id, state }: { id: string | null; state: EditorLoadState }) =>
+      useAutoLoadFile(
+        load,
+        vi.fn(),
+        id as StirlingFile["fileId"] | null,
+        false,
+        state,
+        onBeforeSwitch,
+      ),
+    { initialProps: { id: first.fileId, state: closed } },
+  );
+
+  viewer.activeFileId = second.fileId;
+  view.rerender({ id: first.fileId, state: { ...open, dirty: true } });
+
+  await vi.waitFor(() => {
+    expect(onBeforeSwitch).toHaveBeenCalledOnce();
+    expect(load).toHaveBeenLastCalledWith(second);
+  });
+  expect(view.result.current.pendingSwitch).toBeNull();
+});
+
+it("reverts activeFileId when onBeforeSwitch rejects", async () => {
+  const first = files.selected[0];
+  const second = createStirlingFile(new File(["two"], "second.pdf"));
+  files.all = [first, second];
+  viewer.activeFileId = first.fileId;
+  const load = vi.fn();
+  const onBeforeSwitch = vi
+    .fn()
+    .mockRejectedValue(new Error("Save cancelled at the risk warning"));
+
+  const view = renderHook(
+    ({ id, state }: { id: string | null; state: EditorLoadState }) =>
+      useAutoLoadFile(
+        load,
+        vi.fn(),
+        id as StirlingFile["fileId"] | null,
+        false,
+        state,
+        onBeforeSwitch,
+      ),
+    { initialProps: { id: first.fileId, state: closed } },
+  );
+
+  viewer.activeFileId = second.fileId;
+  view.rerender({ id: first.fileId, state: { ...open, dirty: true } });
+
+  await vi.waitFor(() => {
+    expect(onBeforeSwitch).toHaveBeenCalledOnce();
+    expect(viewer.setActiveFileId).toHaveBeenCalledWith(first.fileId);
+  });
+  expect(load).toHaveBeenCalledOnce();
+  expect(view.result.current.pendingSwitch).toBeNull();
+});

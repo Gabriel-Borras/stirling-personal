@@ -584,7 +584,7 @@ const Annotate = (_props: BaseToolProps) => {
       }
 
       // Ctrl+C: copy selected annotation
-      if ((e.ctrlKey || e.metaKey) && e.key === "c") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
         const selected: AnnotationSelection | null =
           annotationApiRef?.current?.getSelectedAnnotation?.() ?? null;
         if (!selected) return;
@@ -598,31 +598,65 @@ const Annotate = (_props: BaseToolProps) => {
         return;
       }
 
-      // Ctrl+V: paste copied annotation (offset by ~20 PDF pts)
-      if ((e.ctrlKey || e.metaKey) && e.key === "v") {
-        const clip = clipboardRef.current;
-        if (!clip) return;
-        e.preventDefault();
-        const { pageIndex, annotation } = clip;
-        const OFFSET = 20;
-        const pasted: Record<string, unknown> = { ...annotation };
+      const cloneAnnotationWithOffset = (
+        annotation: Record<string, unknown>,
+        offset: number,
+      ): Record<string, unknown> => {
+        const cloned: Record<string, unknown> = { ...annotation };
         // Assign a new id so EmbedPDF tracks the copy and delete works on it
-        pasted.id = generateId();
-        delete pasted.uid;
+        cloned.id = generateId();
+        delete cloned.uid;
         // Remove appearance stream reference — the copy needs its own rendering
-        delete pasted.appearanceModes;
-        // Shift the EmbedPDF Rect: { origin: { x, y }, size: { width, height } }
+        delete cloned.appearanceModes;
         // PDF coords have y=0 at bottom, so down = smaller y; right = larger x
-        if (pasted.rect && typeof pasted.rect === "object") {
-          const r = pasted.rect as AnnotationRect;
+        if (cloned.rect && typeof cloned.rect === "object") {
+          const r = cloned.rect as AnnotationRect;
           if (r.origin && typeof r.origin === "object") {
-            pasted.rect = {
+            cloned.rect = {
               ...r,
-              origin: { x: r.origin.x + OFFSET, y: r.origin.y - OFFSET },
+              origin: { x: r.origin.x + offset, y: r.origin.y - offset },
             };
           }
         }
-        annotationApiRef?.current?.createAnnotation?.(pageIndex, pasted);
+        return cloned;
+      };
+
+      // Ctrl+V: paste copied annotation (offset by ~20 PDF pts)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        const clip = clipboardRef.current;
+        if (!clip) return;
+        e.preventDefault();
+        annotationApiRef?.current?.createAnnotation?.(
+          clip.pageIndex,
+          cloneAnnotationWithOffset(clip.annotation, 20),
+        );
+        return;
+      }
+
+      // Ctrl+D: duplicate selected annotation(s) (offset by ~20 PDF pts)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        const multiSelected =
+          annotationApiRef?.current?.getSelectedAnnotations?.();
+        const selected =
+          multiSelected && multiSelected.length > 0
+            ? multiSelected
+            : (() => {
+                const one =
+                  annotationApiRef?.current?.getSelectedAnnotation?.() ?? null;
+                return one ? [one] : [];
+              })();
+        if (selected.length === 0) return;
+        e.preventDefault();
+        for (const item of selected) {
+          const ann = (item.object ?? item) as Record<string, unknown> & {
+            pageIndex?: number;
+          };
+          const pageIndex: number = item.pageIndex ?? ann.pageIndex ?? 0;
+          annotationApiRef?.current?.createAnnotation?.(
+            pageIndex,
+            cloneAnnotationWithOffset(ann, 20),
+          );
+        }
         return;
       }
     };

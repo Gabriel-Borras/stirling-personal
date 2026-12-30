@@ -115,13 +115,21 @@ export function useEditorKeyboardShortcuts(cbs: KeyboardShortcutCallbacks) {
           refocusRunAfterSync(runId);
           return;
         }
-        case "d":
-          // No focus guard: duplicate must work while a run's editable is
-          // focused.
+        case "d": {
+          if (isFocusInFormField()) return;
+          const sel = store.selection.value;
+          if (
+            sel.runIds.length === 0 &&
+            sel.imageIds.length === 0 &&
+            sel.shapeIds.length === 0
+          ) {
+            return;
+          }
+          // No contentEditable guard: duplicate must work while a run's editable is focused.
           e.preventDefault();
-          if (store.selection.value.runIds.length === 0) return;
           onDuplicate();
           return;
+        }
         case "a":
           // Guard covers contenteditable AND Find/password inputs (dom.ts).
           if (isFocusInContentEditable()) return;

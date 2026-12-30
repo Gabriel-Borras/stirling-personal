@@ -34,6 +34,7 @@ import { EDITOR_BASENAME } from "@editor/routes/editorBasename";
 import { filterToolRegistryByQuery } from "@editor/utils/toolSearch";
 import { useToolHistory } from "@editor/hooks/tools/useUserToolActivity";
 import { markReaderModeFromPreference } from "@editor/utils/pendingReaderMode";
+import { hasUnsavedWork } from "@editor/services/unsavedWork";
 import {
   ToolWorkflowState,
   createInitialState,
@@ -504,14 +505,9 @@ export function ToolWorkflowProvider({ children }: ToolWorkflowProviderProps) {
         return;
       }
 
-      // Guard: if there are unsaved changes and we're switching away from the current tool,
-      // show the save modal before proceeding.
-      const hasUnsavedChanges = navigationState.hasUnsavedChanges;
-      if (
-        hasUnsavedChanges &&
-        navigationState.selectedTool &&
-        navigationState.selectedTool !== toolId
-      ) {
+      const hasUnsavedChanges =
+        navigationState.hasUnsavedChanges || hasUnsavedWork();
+      if (hasUnsavedChanges && navigationState.selectedTool !== toolId) {
         actions.requestNavigation(() => handleToolSelectRef.current(toolId));
         return;
       }

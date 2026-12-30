@@ -186,3 +186,75 @@ export function resizeRowTrack(
   const delta = clamped - rowEdges[k];
   return rowEdges.map((v, i) => (i >= k ? v + delta : v));
 }
+
+/** Move the outer left edge `colEdges[0]` without shifting following edges. */
+export function resizeFirstColumnLeft(
+  colEdges: number[],
+  x: number,
+  min: number = MIN_TRACK,
+): number[] {
+  if (colEdges.length < 2) return [...colEdges];
+  const out = [...colEdges];
+  out[0] = Math.min(x, colEdges[1] - min);
+  return out;
+}
+
+/** Set column `colIndex` to `width` (>= min), sliding following edges along. */
+export function resizeColumnWidth(
+  colEdges: number[],
+  colIndex: number,
+  width: number,
+  min: number = MIN_TRACK,
+): number[] {
+  if (colIndex < 0 || colIndex >= colEdges.length - 1) return [...colEdges];
+  const target = Math.max(width, min);
+  return resizeColumnTrack(
+    colEdges,
+    colIndex + 1,
+    colEdges[colIndex] + target,
+    min,
+  );
+}
+
+/** Distribute the table's total width evenly across all columns. */
+export function equalizeColumnEdges(colEdges: number[]): number[] {
+  const cols = colEdges.length - 1;
+  if (cols < 2) return [...colEdges];
+  return uniformColumnEdges(colEdges[0], colEdges[cols] - colEdges[0], cols);
+}
+
+/** Move the outer top edge `rowEdges[0]` without shifting following edges. */
+export function resizeFirstRowTop(
+  rowEdges: number[],
+  y: number,
+  min: number = MIN_TRACK,
+): number[] {
+  if (rowEdges.length < 2) return [...rowEdges];
+  const out = [...rowEdges];
+  out[0] = Math.max(y, rowEdges[1] + min);
+  return out;
+}
+
+/** Set row `rowIndex` to `height` (>= min), sliding following edges along. */
+export function resizeRowHeight(
+  rowEdges: number[],
+  rowIndex: number,
+  height: number,
+  min: number = MIN_TRACK,
+): number[] {
+  if (rowIndex < 0 || rowIndex >= rowEdges.length - 1) return [...rowEdges];
+  const target = Math.max(height, min);
+  return resizeRowTrack(
+    rowEdges,
+    rowIndex + 1,
+    rowEdges[rowIndex] - target,
+    min,
+  );
+}
+
+/** Distribute the table's total height evenly across all rows. */
+export function equalizeRowEdges(rowEdges: number[]): number[] {
+  const rows = rowEdges.length - 1;
+  if (rows < 2) return [...rowEdges];
+  return uniformRowEdges(rowEdges[0], rowEdges[0] - rowEdges[rows], rows);
+}

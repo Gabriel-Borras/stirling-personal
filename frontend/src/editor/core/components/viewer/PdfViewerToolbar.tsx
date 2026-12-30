@@ -52,10 +52,12 @@ export function PdfViewerToolbar({
   const scrollState = getScrollState();
   const zoomState = getZoomState();
   const spreadState = getSpreadState();
-  const [pageInput, setPageInput] = useState(
+  const [pageInput, setPageInput] = useState<number | string>(
     scrollState.currentPage || currentPage,
   );
-  const committedPageRef = useRef(pageInput);
+  const committedPageRef = useRef<number>(
+    scrollState.currentPage || currentPage,
+  );
   const [displayZoomPercent, setDisplayZoomPercent] = useState(
     () => zoomState.zoomPercent || 100,
   );
@@ -70,6 +72,7 @@ export function PdfViewerToolbar({
     const unregister = registerImmediateScrollUpdate(
       (currentPage, _totalPages) => {
         setPageInput(currentPage);
+        committedPageRef.current = currentPage;
       },
     );
     return () => {
@@ -148,7 +151,21 @@ export function PdfViewerToolbar({
   };
 
   // Commit on Enter or blur so typing "120" scrolls once.
-  const commitPageInput = () => {
+  const commitPageInput = (emptyToFirstPage: boolean) => {
+    if (typeof pageInput === "string" && pageInput.trim() === "") {
+      if (emptyToFirstPage) {
+        if (committedPageRef.current !== 1) {
+          committedPageRef.current = 1;
+          handlePageNavigation(1);
+        } else {
+          setPageInput(1);
+        }
+      } else {
+        setPageInput(scrollState.currentPage);
+      }
+      return;
+    }
+
     const page = Number(pageInput);
     if (Number.isInteger(page) && page >= 1 && page <= scrollState.totalPages) {
       // Enter already committed; don't scroll again on the following blur.
@@ -246,17 +263,18 @@ export function PdfViewerToolbar({
       <NumberInput
         value={pageInput}
         onChange={(value) => {
-          setPageInput(Number(value));
+          setPageInput(value);
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-            commitPageInput();
+            commitPageInput(true);
           }
         }}
-        onBlur={commitPageInput}
+        onBlur={() => commitPageInput(false)}
         min={1}
         max={scrollState.totalPages}
         allowDecimal={false}
+        allowNegative={false}
         hideControls
         size="xs"
         styles={{
