@@ -5,6 +5,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Icon } from "@editor/ui/Icon";
@@ -27,11 +28,13 @@ import {
   getAskAgyNote,
   getSlideNotesForPage,
   saveAskAgyNote,
+  setActiveOpenAskAgyNoteId,
   useAskAgyStoreVersion,
   type AskAgyNote,
   type AskAgyNoteMessage,
   type AskAgySelectionFragment,
 } from "@editor/components/viewer/askAgyNotes";
+import { useAskAgyAvailability } from "@editor/components/viewer/useAskAgyAvailability";
 import "@editor/components/viewer/AskAgyPanel.css";
 
 interface AskAgyPanelProps {
@@ -53,7 +56,7 @@ const MIN_POPUP_HEIGHT = 240;
 const MIN_DOCKED_WIDTH = 300;
 const MAX_DOCKED_WIDTH = 680;
 const DOCK_SNAP_THRESHOLD = 56;
-const VIEWPORT_MARGIN = 12;
+const VIEWPORT_MARGIN = 16;
 const PREFS_STORAGE_KEY = "stirling_ask_agy_prefs";
 
 interface AskAgyPrefs {
@@ -136,19 +139,209 @@ interface AgyAskApiResponse {
   error?: string;
 }
 
-function clampSelectionAnchor(anchor: AskAgyAnchor): { top: number; left: number } {
-  const halfWidth = Math.min(470, window.innerWidth - 32) / 2;
+interface ClampedSelectionAnchor {
+  top: number;
+  left: number;
+  placement: "above" | "below";
+}
+
+function clampSelectionAnchor(
+  anchor: AskAgyAnchor | undefined,
+): ClampedSelectionAnchor | null {
+  if (
+    !anchor ||
+    !Number.isFinite(anchor.top) ||
+    !Number.isFinite(anchor.left) ||
+    (anchor.top <= 0 && anchor.left <= 0)
+  ) {
+    return null;
+  }
+  const halfWidth = Math.min(470, window.innerWidth - VIEWPORT_MARGIN * 2) / 2;
   const left = Math.max(
-    halfWidth + 16,
-    Math.min(window.innerWidth - halfWidth - 16, anchor.left),
+    halfWidth + VIEWPORT_MARGIN,
+    Math.min(window.innerWidth - halfWidth - VIEWPORT_MARGIN, anchor.left),
   );
-  const top = Math.max(76, Math.min(window.innerHeight - 24, anchor.top - 12));
-  return { top, left };
+  if (anchor.top < 84) {
+    const top = Math.max(
+      VIEWPORT_MARGIN,
+      Math.min(window.innerHeight - 68, anchor.top + 44),
+    );
+    return { top, left, placement: "below" };
+  }
+  const top = Math.max(
+    76,
+    Math.min(window.innerHeight - VIEWPORT_MARGIN, anchor.top - 12),
+  );
+  return { top, left, placement: "above" };
+}
+
+function drawTetherCanvas(
+  canvas: HTMLCanvasElement,
+  popupEl: HTMLElement,
+  noteId: string,
+  color: string,
+): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const dpr = window.devicePixelRatio || 1;
+  const targetW = Math.round(vw * dpr);
+  const targetH = Math.round(vh * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    canvas.style.width = `${vw}px`;
+    canvas.style.height = `${vh}px`;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, vw, vh);
+
+  const escapedId =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(noteId)
+      : noteId.replace(/["\\]/g, "\\$&");
+  const nodes = document.querySelectorAll<HTMLElement>(
+    `[data-ask-agy-note-id="${escapedId}"]`,
+  );
+  if (nodes.length === 0) return;
+
+  let minLeft = Infinity;
+  let minTop = Infinity;
+  let maxRight = -Infinity;
+  let maxBottom = -Infinity;
+  for (const node of nodes) {
+    const r = node.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    if (r.left < minLeft) minLeft = r.left;
+    if (r.top < minTop) minTop = r.top;
+    if (r.right > maxRight) maxRight = r.right;
+    if (r.bottom > maxBottom) maxBottom = r.bottom;
+  }
+
+  if (
+    !Number.isFinite(minLeft) ||
+    maxRight <= 0 ||
+    minLeft >= vw ||
+    maxBottom <= 0 ||
+    minTop >= vh
+  ) {
+    return;
+  }
+
+  const popupRect = popupEl.getBoundingClientRect();
+  if (popupRect.width === 0 && popupRect.height === 0) return;
+
+  const textCenterX = (minLeft + maxRight) / 2;
+  const textCenterY = Math.max(8, Math.min(vh - 8, (minTop + maxBottom) / 2));
+
+  let startX: number;
+  let startY: number;
+  let endX: number;
+  let endY: number;
+  let cp1X: number;
+  let cp1Y: number;
+  let cp2X: number;
+  let cp2Y: number;
+
+  if (popupRect.left >= maxRight - 8) {
+    startX = maxRight;
+    startY = textCenterY;
+    endX = popupRect.left;
+    endY = Math.max(
+      popupRect.top + 28,
+      Math.min(popupRect.bottom - 28, textCenterY),
+    );
+    const dx = Math.max(40, Math.abs(endX - startX) * 0.45);
+    cp1X = startX + dx;
+    cp1Y = startY;
+    cp2X = endX - dx;
+    cp2Y = endY;
+  } else if (popupRect.right <= minLeft + 8) {
+    startX = minLeft;
+    startY = textCenterY;
+    endX = popupRect.right;
+    endY = Math.max(
+      popupRect.top + 28,
+      Math.min(popupRect.bottom - 28, textCenterY),
+    );
+    const dx = Math.max(40, Math.abs(endX - startX) * 0.45);
+    cp1X = startX - dx;
+    cp1Y = startY;
+    cp2X = endX + dx;
+    cp2Y = endY;
+  } else if (popupRect.top >= maxBottom - 8) {
+    startX = Math.max(8, Math.min(vw - 8, textCenterX));
+    startY = maxBottom;
+    endX = Math.max(
+      popupRect.left + 28,
+      Math.min(popupRect.right - 28, textCenterX),
+    );
+    endY = popupRect.top;
+    const dy = Math.max(36, Math.abs(endY - startY) * 0.45);
+    cp1X = startX;
+    cp1Y = startY + dy;
+    cp2X = endX;
+    cp2Y = endY - dy;
+  } else if (popupRect.bottom <= minTop + 8) {
+    startX = Math.max(8, Math.min(vw - 8, textCenterX));
+    startY = minTop;
+    endX = Math.max(
+      popupRect.left + 28,
+      Math.min(popupRect.right - 28, textCenterX),
+    );
+    endY = popupRect.bottom;
+    const dy = Math.max(36, Math.abs(endY - startY) * 0.45);
+    cp1X = startX;
+    cp1Y = startY - dy;
+    cp2X = endX;
+    cp2Y = endY + dy;
+  } else {
+    return;
+  }
+
+  ctx.save();
+  ctx.globalAlpha = 0.58;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = "round";
+  ctx.setLineDash([4, 4]);
+
+  ctx.beginPath();
+  ctx.moveTo(startX, startY);
+  ctx.bezierCurveTo(cp1X, cp1Y, cp2X, cp2Y, endX, endY);
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(startX, startY, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const angle = Math.atan2(endY - cp2Y, endX - cp2X);
+  const headLen = 7;
+  const spread = Math.PI / 6;
+  ctx.beginPath();
+  ctx.moveTo(
+    endX - headLen * Math.cos(angle - spread),
+    endY - headLen * Math.sin(angle - spread),
+  );
+  ctx.lineTo(endX, endY);
+  ctx.lineTo(
+    endX - headLen * Math.cos(angle + spread),
+    endY - headLen * Math.sin(angle + spread),
+  );
+  ctx.stroke();
+  ctx.restore();
 }
 
 export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
   useAskAgyStoreVersion();
-  const { activeFileId } = useViewer();
+  const { activeFileId, scrollActions } = useViewer();
+  const isAgyAvailable = useAskAgyAvailability();
+  const isAgyAvailableRef = useRef(isAgyAvailable);
+  isAgyAvailableRef.current = isAgyAvailable;
   const initialPrefsRef = useRef<AskAgyPrefs | null>(null);
   if (!initialPrefsRef.current) {
     initialPrefsRef.current = loadAskAgyPrefs();
@@ -192,6 +385,8 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
   const promptInputRef = useRef<HTMLInputElement | null>(null);
   const followupInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const popupRef = useRef<HTMLElement | null>(null);
+  const tetherCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const clearTimers = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -219,17 +414,20 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
       setDraft("");
       setPopupRect((prev) => clampPopupRect(prev));
       setStage("response");
-      const focusId = window.setTimeout(
-        () => followupInputRef.current?.focus(),
-        0,
-      );
-      timersRef.current.push(focusId);
+      if (isAgyAvailableRef.current) {
+        const focusId = window.setTimeout(
+          () => followupInputRef.current?.focus(),
+          0,
+        );
+        timersRef.current.push(focusId);
+      }
     },
     [clearTimers],
   );
 
   useEffect(() => {
     const onAskAgy = (event: Event) => {
+      if (!isAgyAvailableRef.current) return;
       const detail = (event as CustomEvent<AskAgyRequestDetail>).detail;
       if (!detail) return;
       clearTimers();
@@ -279,6 +477,76 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
       clearTimers();
     };
   }, [clearTimers, openExistingNote]);
+
+  useEffect(() => {
+    if (stage !== "prompt") return;
+    const rafId = window.requestAnimationFrame(() => {
+      promptInputRef.current?.focus();
+    });
+    const timeoutId = window.setTimeout(() => {
+      promptInputRef.current?.focus();
+    }, 40);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timeoutId);
+    };
+  }, [stage]);
+
+  useEffect(() => {
+    setActiveOpenAskAgyNoteId(stage === "response" ? activeNoteId : null);
+    return () => {
+      setActiveOpenAskAgyNoteId(null);
+    };
+  }, [stage, activeNoteId]);
+
+  useEffect(() => {
+    const showTether =
+      stage === "response" && mode === "selection" && Boolean(activeNoteId);
+    if (!showTether || !activeNoteId) return;
+
+    let rafId = 0;
+    const scheduleDraw = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const canvas = tetherCanvasRef.current;
+        const popupEl = popupRef.current;
+        if (!canvas || !popupEl) return;
+        drawTetherCanvas(canvas, popupEl, activeNoteId, noteColor);
+      });
+    };
+
+    scheduleDraw();
+    window.addEventListener("scroll", scheduleDraw, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("resize", scheduleDraw, { passive: true });
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && popupRef.current) {
+      observer = new ResizeObserver(scheduleDraw);
+      observer.observe(popupRef.current);
+    }
+
+    return () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener("scroll", scheduleDraw, true);
+      window.removeEventListener("resize", scheduleDraw);
+      observer?.disconnect();
+    };
+  }, [
+    stage,
+    mode,
+    activeNoteId,
+    noteColor,
+    popupRect,
+    isDocked,
+    dockedWidth,
+    isExpanded,
+  ]);
 
   useEffect(() => {
     const onResize = () => {
@@ -513,7 +781,8 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
 
   const sendMessage = useCallback(
     async (isFollowUp: boolean) => {
-      if (isStreaming) return;
+      if (isStreaming || !isAgyAvailableRef.current) return;
+      const effectiveFollowUp = isFollowUp && Boolean(conversationId);
       const trimmed = draft.trim();
       const effectivePrompt =
         trimmed ||
@@ -546,7 +815,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
 
       try {
         let imageDataUrl: string | undefined;
-        if (mode === "slide" && !isFollowUp) {
+        if (mode === "slide" && !effectiveFollowUp) {
           const captured = await captureAskAgySlidePng(
             currentDocId,
             Math.max(0, pageNumber - 1),
@@ -569,7 +838,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
             selectedText,
             imageDataUrl,
             conversationId,
-            isFollowUp,
+            isFollowUp: effectiveFollowUp,
           }),
         });
 
@@ -734,17 +1003,25 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
   if (stage === "closed") return null;
 
   if (stage === "prompt" || stage === "loading") {
-    const isSelectionAnchored = mode === "selection" && anchor !== undefined;
-    const clamped = isSelectionAnchored ? clampSelectionAnchor(anchor) : null;
+    const clamped =
+      mode === "selection" ? clampSelectionAnchor(anchor) : null;
+    const shellPlacementClass = clamped
+      ? clamped.placement === "below"
+        ? "ask-agy-pill-shell--selection-below"
+        : "ask-agy-pill-shell--selection"
+      : "ask-agy-pill-shell--center";
 
-    return (
+    return createPortal(
       <div
-        className={`ask-agy-pill-shell ${
-          isSelectionAnchored
-            ? "ask-agy-pill-shell--selection"
-            : "ask-agy-pill-shell--center"
-        }`}
+        className={`ask-agy-pill-shell ${shellPlacementClass}`}
         style={clamped ? { top: clamped.top, left: clamped.left } : undefined}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") {
+            e.stopPropagation();
+          }
+        }}
+        onKeyUp={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="ask-agy-pill-bar">
           <span className="ask-agy-pill-icon">
@@ -760,6 +1037,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
           ) : (
             <input
               ref={promptInputRef}
+              autoFocus
               type="text"
               className="ask-agy-pill-input"
               placeholder={
@@ -810,33 +1088,27 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
             <Icon name="x" size={12} />
           </button>
         </div>
-      </div>
+      </div>,
+      document.body,
     );
   }
 
-  return (
-    <>
-      {dockPreview && (
-        <div
-          className="ask-agy-dock-preview"
-          style={{ width: dockedWidth }}
-          aria-hidden="true"
-        />
-      )}
-      <aside
-        className={`ask-agy-popup${isDocked ? " ask-agy-popup--docked" : ""}`}
-        aria-label="Respuesta de agy"
-        style={
-          isDocked
-            ? { width: dockedWidth }
-            : {
-                left: popupRect.x,
-                top: popupRect.y,
-                width: popupRect.width,
-                height: popupRect.height,
-              }
-        }
-      >
+  const popupNode = (
+    <aside
+      ref={popupRef}
+      className={`ask-agy-popup${isDocked ? " ask-agy-popup--docked" : ""}`}
+      aria-label="Respuesta de agy"
+      style={
+        isDocked
+          ? { width: dockedWidth }
+          : {
+              left: popupRect.x,
+              top: popupRect.y,
+              width: popupRect.width,
+              height: popupRect.height,
+            }
+      }
+    >
         {isDocked ? (
           <div
             className="ask-agy-resize ask-agy-resize--w"
@@ -915,7 +1187,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
             </div>
           )}
 
-          {mode === "slide" && (
+          {mode === "slide" && isAgyAvailable && (
             <button
               type="button"
               className="ask-agy-icon-btn"
@@ -973,6 +1245,26 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
         </div>
       </div>
 
+      {mode === "selection" && selectedText && (
+        <div
+          className="ask-agy-quote-banner"
+          style={{ borderLeftColor: noteColor }}
+        >
+          <span className="ask-agy-quote-text" title={selectedText}>
+            {selectedText}
+          </span>
+          <button
+            type="button"
+            className="ask-agy-quote-jump"
+            onClick={() => scrollActions.scrollToPage(pageNumber, "smooth")}
+            title={`Ir a la página ${pageNumber}`}
+            aria-label={`Ir a la página ${pageNumber}`}
+          >
+            pág. {pageNumber} ↗
+          </button>
+        </div>
+      )}
+
       {errorMessage && (
         <div className="ask-agy-error" role="alert">
           {errorMessage}
@@ -1027,45 +1319,73 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
         <div ref={messagesEndRef} />
       </div>
 
-      <div className="ask-agy-followup">
-        <input
-          ref={followupInputRef}
-          type="text"
-          className="ask-agy-followup-input"
-          placeholder="Seguir conversando con agy…"
-          value={draft}
-          onChange={(e) => setDraft(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && draft.trim()) {
-              e.preventDefault();
-              sendMessage(true);
-            }
-          }}
+      {isAgyAvailable ? (
+        <div className="ask-agy-followup">
+          <input
+            ref={followupInputRef}
+            type="text"
+            className="ask-agy-followup-input"
+            placeholder="Seguir conversando con agy…"
+            value={draft}
+            onChange={(e) => setDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && draft.trim()) {
+                e.preventDefault();
+                sendMessage(true);
+              }
+            }}
+          />
+          {isStreaming ? (
+            <button
+              type="button"
+              className="ask-agy-pill-submit ask-agy-pill-submit--stop"
+              onClick={clearTimers}
+              aria-label="Cancelar"
+              title="Cancelar"
+            >
+              <Icon name="square" size={14} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ask-agy-pill-submit"
+              disabled={!draft.trim()}
+              onClick={() => void sendMessage(true)}
+              aria-label="Enviar seguimiento"
+              title="Enviar"
+            >
+              <Icon name="send" size={15} />
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="ask-agy-readonly-notice">
+          Modo solo lectura · puente local de agy no disponible
+        </div>
+      )}
+    </aside>
+  );
+
+  return (
+    <>
+      {dockPreview && (
+        <div
+          className="ask-agy-dock-preview"
+          style={{ width: dockedWidth }}
+          aria-hidden="true"
         />
-        {isStreaming ? (
-          <button
-            type="button"
-            className="ask-agy-pill-submit ask-agy-pill-submit--stop"
-            onClick={clearTimers}
-            aria-label="Cancelar"
-            title="Cancelar"
-          >
-            <Icon name="square" size={14} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="ask-agy-pill-submit"
-            disabled={!draft.trim()}
-            onClick={() => void sendMessage(true)}
-            aria-label="Enviar seguimiento"
-            title="Enviar"
-          >
-            <Icon name="send" size={15} />
-          </button>
+      )}
+      {isDocked ? popupNode : createPortal(popupNode, document.body)}
+      {mode === "selection" &&
+        activeNoteId &&
+        createPortal(
+          <canvas
+            ref={tetherCanvasRef}
+            className="ask-agy-tether-canvas"
+            aria-hidden="true"
+          />,
+          document.body,
         )}
-      </div>
-      </aside>
     </>
   );
 }

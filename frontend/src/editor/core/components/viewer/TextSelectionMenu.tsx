@@ -37,6 +37,7 @@ import {
   type ReadAloudFromSelectionDetail,
 } from "@editor/components/viewer/readAloudFromSelection";
 import { dispatchAskAgy } from "@editor/components/viewer/askAgyEvents";
+import { useAskAgyAvailability } from "@editor/components/viewer/useAskAgyAvailability";
 import "@editor/components/viewer/TextSelectionMenu.css";
 import { privateContentClassName } from "@editor/components/shared/privateContentClassName";
 
@@ -66,6 +67,7 @@ function TextSelectionMenuInner({
   canCopy = false,
 }: TextSelectionMenuProps & { documentId: string }) {
   const { t } = useTranslation();
+  const isAgyAvailable = useAskAgyAvailability();
   const { provides: selection } = useSelectionCapability();
   const { provides: annotationProvides } = useAnnotation(documentId ?? "");
 
@@ -304,9 +306,10 @@ function TextSelectionMenuInner({
       segmentRects: sel.segmentRects,
     }));
     const rect = wrapperRef.current?.getBoundingClientRect();
-    const anchor = rect
-      ? { top: rect.top, left: rect.left + rect.width / 2 }
-      : undefined;
+    const anchor =
+      rect && (rect.width !== 0 || rect.height !== 0)
+        ? { top: rect.top, left: rect.left + rect.width / 2 }
+        : undefined;
 
     const trigger = (selectedText: string) => {
       selection.clear(documentId);
@@ -651,17 +654,19 @@ function TextSelectionMenuInner({
             </Tooltip>
           )}
 
-          <Tooltip label="Preguntar a agy" withArrow>
-            <button
-              type="button"
-              className="embedpdf-text-selection-btn"
-              onClick={handleAskAgySelection}
-              aria-label="Preguntar a agy"
-              data-testid="text-selection-ask-agy"
-            >
-              <Icon name="antigravity" size={20} />
-            </button>
-          </Tooltip>
+          {isAgyAvailable && (
+            <Tooltip label="Preguntar a agy" withArrow>
+              <button
+                type="button"
+                className="embedpdf-text-selection-btn"
+                onClick={handleAskAgySelection}
+                aria-label="Preguntar a agy"
+                data-testid="text-selection-ask-agy"
+              >
+                <Icon name="antigravity" size={20} />
+              </button>
+            </Tooltip>
+          )}
         </div>
       </div>,
       document.body,

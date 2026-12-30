@@ -15,6 +15,7 @@ import {
 import { useFilesModalContext } from "@editor/contexts/FilesModalContext";
 import { truncateCenter } from "@editor/utils/textUtils";
 import { isStirlingFile } from "@editor/types/fileContext";
+import { useAskAgyAvailability } from "@editor/components/viewer/useAskAgyAvailability";
 import "@editor/components/viewer/readerRail/ReaderRail.css";
 import { privateContentClassName } from "@editor/components/shared/privateContentClassName";
 
@@ -85,6 +86,7 @@ export function ReaderRail() {
   const { openFilesModal } = useFilesModalContext();
   const { requestNavigation } = useNavigationGuard();
   const { files, fileIds } = useAllFiles();
+  const isAgyAvailable = useAskAgyAvailability();
 
   // Resolved against the workbench's own ids, so a close cannot act on a document
   // the viewer has not caught up with.
@@ -135,6 +137,16 @@ export function ReaderRail() {
   const registered = useMemo(
     () => new Map(buttons.map((button) => [button.id, button])),
     [buttons],
+  );
+
+  const visibleRailGroups = useMemo(
+    () =>
+      RAIL_GROUPS.map((group) =>
+        group.filter(
+          (item) => isAgyAvailable || item.id !== "viewer-ask-agy-slide",
+        ),
+      ).filter((group) => group.length > 0),
+    [isAgyAvailable],
   );
 
   return (
@@ -219,7 +231,7 @@ export function ReaderRail() {
         </Menu>
         <div className="reader-rail__divider" />
       </div>
-      {RAIL_GROUPS.map((group, index) => (
+      {visibleRailGroups.map((group, index) => (
         <div className="reader-rail__group" key={group[0].id}>
           {index > 0 && <div className="reader-rail__divider" />}
           {group.map((item) => {
