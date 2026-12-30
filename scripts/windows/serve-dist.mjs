@@ -20,6 +20,14 @@ const LOCAL_TOKEN = crypto.randomBytes(32).toString("hex");
 const LOCAL_FILE_TTL_MS = 10 * 60 * 1000;
 const AGY_MAX_BODY_BYTES = 12 * 1024 * 1024; // 12 MB cap for slide PNG payloads
 const AGY_MODEL = (process.env.STIRLING_AGY_MODEL || "gemini-helium-medium").trim();
+const AGY_CONVERSATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+function isAllowedHostHeader(req) {
+  const host = req.headers.host;
+  if (typeof host !== "string") return false;
+  const normalized = host.trim().toLowerCase();
+  return normalized === `${HOST}:${PORT}` || normalized === `localhost:${PORT}`;
+}
 const localFiles = new Map();
 const recentLocalPathsByName = new Map();
 const sseClients = new Set();
@@ -29,6 +37,11 @@ function handleLocalEvents(req, res) {
   if (req.method !== "GET") {
     res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Method Not Allowed");
+    return;
+  }
+
+  if (!isAllowedLocalOrigin(req, { requireOrigin: false })) {
+    sendJson(res, 403, { ok: false, error: "Forbidden origin" });
     return;
   }
 
@@ -153,6 +166,11 @@ function handleLocalFileFetch(req, res, id) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Method Not Allowed");
+    return;
+  }
+
+  if (!isAllowedLocalOrigin(req, { requireOrigin: false })) {
+    sendJson(res, 403, { ok: false, error: "Forbidden origin" });
     return;
   }
 
@@ -612,6 +630,10 @@ function handleAgyAsk(req, res) {
     const selectedText = typeof body?.selectedText === "string" ? body.selectedText : "";
     const conversationId =
       typeof body?.conversationId === "string" ? body.conversationId.trim() : "";
+    if (conversationId && !AGY_CONVERSATION_ID_RE.test(conversationId)) {
+      sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
+      return;
+    }
     const isFollowUp = Boolean(body?.isFollowUp && conversationId);
     const wantsStream =
       body?.stream === true ||
@@ -793,11 +815,12 @@ function handleAgyAsk(req, res) {
       child.on("error", (err) => {
         if (settled) return;
         settled = true;
+        console.error(`[serve-dist] agy spawn error:`, err?.message || err);
         const captureDeleted = cleanup();
         sendSseEvent({
           type: "error",
           ok: false,
-          error: `Error ejecutando agy (${agyExe}): ${err?.message || err}`,
+          error: "Error ejecutando agy CLI local.",
           captureDeleted,
         });
         if (!res.writableEnded) res.end();
@@ -864,9 +887,10 @@ function handleAgyAsk(req, res) {
     child.on("error", (err) => {
       if (settled) return;
       settled = true;
+      console.error(`[serve-dist] agy spawn error:`, err?.message || err);
       cleanup();
       sendJson(res, 500, {
-        error: `Error ejecutando agy (${agyExe}): ${err?.message || err}`,
+        error: "Error ejecutando agy CLI local.",
       });
     });
 
@@ -910,6 +934,11 @@ function handleAgyAsk(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  if (!isAllowedHostHeader(req)) {
+    sendJson(res, 403, { ok: false, error: "Forbidden host" });
+    return;
+  }
+
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
 
   if (url.pathname === "/__local/agy/health") {

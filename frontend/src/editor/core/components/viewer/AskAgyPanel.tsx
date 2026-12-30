@@ -30,6 +30,7 @@ import {
   getActiveAskAgyDocumentId,
   getAskAgyNote,
   getSlideNotesForPage,
+  sanitizeAgyColor,
   saveAskAgyNote,
   setActiveOpenAskAgyNoteId,
   useAskAgyStoreVersion,
@@ -95,10 +96,7 @@ function loadAskAgyPrefs(): AskAgyPrefs {
         typeof parsed.dockedWidth === "number"
           ? Math.min(MAX_DOCKED_WIDTH, Math.max(MIN_DOCKED_WIDTH, parsed.dockedWidth))
           : 400,
-      defaultColor:
-        typeof parsed.defaultColor === "string"
-          ? parsed.defaultColor
-          : AGY_DEFAULT_SQUIGGLY_COLOR,
+      defaultColor: sanitizeAgyColor(parsed.defaultColor),
     };
   } catch {
     return {

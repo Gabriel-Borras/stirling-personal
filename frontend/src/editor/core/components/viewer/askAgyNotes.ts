@@ -5,6 +5,16 @@ import type { AskAgyMode } from "@editor/components/viewer/askAgyEvents";
 export const AGY_NOTE_PREFIX = "[AGY_NOTE_V1]\n";
 export const AGY_DEFAULT_SQUIGGLY_COLOR = "#111111";
 
+const AGY_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const AGY_CONVERSATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+export function sanitizeAgyColor(color?: string | null): string {
+  if (typeof color === "string" && AGY_HEX_COLOR_RE.test(color.trim())) {
+    return color.trim();
+  }
+  return AGY_DEFAULT_SQUIGGLY_COLOR;
+}
+
 export const AGY_NOTE_COLORS = [
   { label: "Negro", value: "#111111" },
   { label: "Azul", value: "#2563EB" },
@@ -76,18 +86,41 @@ export function parseAgyNote(contents?: string | null): SerializedAgyNote | null
     if (!parsed || typeof parsed.id !== "string" || !Array.isArray(parsed.messages)) {
       return null;
     }
+    const validMessages: AskAgyNoteMessage[] = parsed.messages
+      .filter(
+        (m): m is AskAgyNoteMessage =>
+          Boolean(m) &&
+          typeof m === "object" &&
+          typeof m.id === "string" &&
+          (m.role === "user" || m.role === "assistant") &&
+          typeof m.content === "string",
+      )
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        ...(typeof m.captureDeleted === "boolean"
+          ? { captureDeleted: m.captureDeleted }
+          : {}),
+      }));
+
+    const rawConvId =
+      typeof parsed.conversationId === "string"
+        ? parsed.conversationId.trim()
+        : "";
+
     return {
       id: parsed.id,
       conversationId:
-        typeof parsed.conversationId === "string"
-          ? parsed.conversationId
+        rawConvId && AGY_CONVERSATION_ID_RE.test(rawConvId)
+          ? rawConvId
           : undefined,
       mode: parsed.mode === "selection" ? "selection" : "slide",
       pageIndex: typeof parsed.pageIndex === "number" ? parsed.pageIndex : 0,
       pageNumber: typeof parsed.pageNumber === "number" ? parsed.pageNumber : 1,
       selectedText: typeof parsed.selectedText === "string" ? parsed.selectedText : undefined,
-      color: typeof parsed.color === "string" ? parsed.color : AGY_DEFAULT_SQUIGGLY_COLOR,
-      messages: parsed.messages,
+      color: sanitizeAgyColor(parsed.color),
+      messages: validMessages,
       updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
     };
   } catch {

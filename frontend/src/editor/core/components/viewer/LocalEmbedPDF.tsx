@@ -94,6 +94,7 @@ import { AskAgySlidePin } from "@editor/components/viewer/AskAgySlidePin";
 import {
   getActiveOpenAskAgyNoteId,
   parseAgyNote,
+  sanitizeAgyColor,
   useAskAgyStoreVersion,
 } from "@editor/components/viewer/askAgyNotes";
 import { HistoryAPIBridge } from "@editor/components/viewer/HistoryAPIBridge";
@@ -344,7 +345,7 @@ function AskAgySquigglyOverlay({
 
   const noteId = parseAgyNote(currentObject.contents)?.id;
   const isActive = Boolean(noteId && getActiveOpenAskAgyNoteId() === noteId);
-  const resolvedColor = currentObject.strokeColor ?? currentObject.color ?? "#111111";
+  const resolvedColor = sanitizeAgyColor(currentObject.strokeColor ?? currentObject.color);
   const amplitude = 1.15 * scale;
   const period = 5 * scale;
   const strokeWidth = Math.max(0.9, 0.72 * scale);
