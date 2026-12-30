@@ -32,6 +32,7 @@ import {
 } from "@editor/contexts/RedactionContext";
 import { useViewerReadAloud } from "@editor/components/viewer/useViewerReadAloud";
 import { RulerScaleSettingsButton } from "@editor/components/viewer/RulerScaleSettingsButton";
+import { dispatchAskAgy } from "@editor/components/viewer/askAgyEvents";
 import type { MeasureScale } from "@editor/utils/measurementTypes";
 import type { StirlingFile } from "@editor/types/fileContext";
 
@@ -609,6 +610,38 @@ export function useViewerWorkbenchBarButtons(
             onIntent={() => void toolRegistry.pdfTextEditor?.preload?.()}
             testId="viewer-edit-text"
           />
+        ),
+      },
+      {
+        id: "viewer-ask-agy-slide",
+        tooltip: "Preguntar a agy sobre esta diapositiva",
+        ariaLabel: "Preguntar a agy sobre esta diapositiva",
+        section: "top" as const,
+        order: 200,
+        render: ({ disabled }) => (
+          <Tooltip
+            content="Preguntar a agy sobre esta diapositiva"
+            position={tooltipPosition}
+            offset={12}
+            arrow
+            portalTarget={document.body}
+          >
+            <ActionIcon
+              variant="tertiary"
+              className="workbench-bar-action-icon"
+              disabled={disabled}
+              aria-label="Preguntar a agy sobre esta diapositiva"
+              data-testid="viewer-ask-agy-slide"
+              onClick={() =>
+                dispatchAskAgy({
+                  mode: "slide",
+                  pageNumber: viewer.getScrollState().currentPage || 1,
+                })
+              }
+            >
+              <Icon name="antigravity" size={18} />
+            </ActionIcon>
+          </Tooltip>
         ),
       },
     ];

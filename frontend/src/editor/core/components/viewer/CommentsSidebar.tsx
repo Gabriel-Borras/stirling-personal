@@ -47,6 +47,11 @@ import {
   toCommentCsvThreads,
 } from "@editor/utils/commentsCsv";
 import { downloadTextAsFile } from "@editor/utils/downloadUtils";
+import { dispatchAskAgyOpenNote } from "@editor/components/viewer/askAgyEvents";
+import {
+  hydrateAskAgyNoteFromPdf,
+  parseAgyNote,
+} from "@editor/components/viewer/askAgyNotes";
 import { SidebarBase } from "@editor/components/viewer/SidebarBase";
 
 /** PDF subtypes that are inherently standalone comment annotations (not linked to other annotations). */
@@ -905,6 +910,7 @@ function CommentThread({
 }
 
 interface CommentCardProps {
+  documentId: string;
   readOnly: boolean;
   pageIndex: number;
   entry: SidebarAnnotationEntry;
@@ -920,6 +926,7 @@ interface CommentCardProps {
 }
 
 function CommentCard({
+  documentId,
   readOnly,
   pageIndex,
   entry,
@@ -934,6 +941,120 @@ function CommentCard({
   const { t } = useTranslation();
   const ann = entry.annotation.object;
   const id = ann.id;
+  const agyNote = parseAgyNote(ann.contents);
+
+  if (agyNote) {
+    const firstUserMsg = agyNote.messages.find((m) => m.role === "user");
+    const lastAssistantMsg = [...agyNote.messages]
+      .reverse()
+      .find((m) => m.role === "assistant");
+    const openAgyThread = () => {
+      if (ann.contents) {
+        const styled = ann as PdfAnnotationObject & {
+          strokeColor?: string;
+          color?: string;
+        };
+        hydrateAskAgyNoteFromPdf(
+          documentId,
+          id,
+          ann.contents,
+          styled.strokeColor ?? styled.color,
+        );
+      }
+      dispatchAskAgyOpenNote({ documentId, noteId: agyNote.id });
+    };
+
+    return (
+      <Box
+        data-comment-card={`${pageIndex}_${id}`}
+        p="sm"
+        onClick={openAgyThread}
+        style={{
+          border: selected
+            ? "1px solid var(--mantine-color-blue-3)"
+            : "1px solid var(--c-border-subtle)",
+          borderRadius: 8,
+          backgroundColor: "var(--c-surface-raised)",
+          cursor: "pointer",
+        }}
+      >
+        <Group
+          wrap="nowrap"
+          gap="xs"
+          justify="space-between"
+          align="flex-start"
+          mb="xs"
+        >
+          <Group wrap="nowrap" gap="xs" style={{ minWidth: 0, flex: 1 }}>
+            <Icon name="antigravity" size={16} />
+            <Box style={{ minWidth: 0 }}>
+              <Text size="sm" fw={600}>
+                agy
+              </Text>
+              <Text size="xs" c="dimmed">
+                {agyNote.mode === "selection"
+                  ? `Selección · pág. ${agyNote.pageNumber}`
+                  : `Diapositiva ${agyNote.pageNumber}`}
+              </Text>
+            </Box>
+          </Group>
+          <Group
+            gap={2}
+            wrap="nowrap"
+            style={{ flexShrink: 0 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Tooltip
+              label={t("viewer.comments.locateAnnotation", "Locate in document")}
+            >
+              <ActionIcon
+                variant="tertiary"
+                accent="neutral"
+                size="sm"
+                aria-label={t(
+                  "viewer.comments.locateAnnotation",
+                  "Locate in document",
+                )}
+                onClick={() => actions.locate(pageIndex, ann)}
+              >
+                <Icon name="eye" size={16} />
+              </ActionIcon>
+            </Tooltip>
+            {!readOnly && (
+              <Tooltip label={t("annotation.delete", "Delete")}>
+                <ActionIcon
+                  variant="tertiary"
+                  accent="neutral"
+                  size="sm"
+                  aria-label={t("annotation.delete", "Delete")}
+                  onClick={() => actions.requestDelete(pageIndex, id, ann)}
+                >
+                  <Icon name="trash" size={15} />
+                </ActionIcon>
+              </Tooltip>
+            )}
+          </Group>
+        </Group>
+
+        {firstUserMsg && (
+          <Text size="xs" fw={600} mb={4} lineClamp={2}>
+            {firstUserMsg.content}
+          </Text>
+        )}
+        {lastAssistantMsg && (
+          <Text
+            size="xs"
+            c="dimmed"
+            lineClamp={4}
+            style={{ whiteSpace: "pre-wrap" }}
+          >
+            {lastAssistantMsg.content}
+          </Text>
+        )}
+      </Box>
+    );
+  }
+
   const displayContent = getCommentDisplayContent(entry);
   const text = draft !== undefined ? draft : displayContent;
   /** Only treat as "comment posted" when annotation actually has content (user clicked Send), not on every keystroke. */
@@ -1235,8 +1356,14 @@ export function CommentsSidebar({
     for (const [pageStr, entries] of Object.entries(byPage)) {
       const matching = entries.filter((entry) => {
         const ann = entry.annotation.object;
-        const contents = (ann.contents || "").toLowerCase();
-        const author = (ann.author || "").toLowerCase();
+        const agyNote = parseAgyNote(ann.contents);
+        const contents = agyNote
+          ? agyNote.messages
+              .map((m) => m.content)
+              .join(" ")
+              .toLowerCase()
+          : (ann.contents || "").toLowerCase();
+        const author = agyNote ? "agy" : (ann.author || "").toLowerCase();
         const replies = entry.replies || [];
         const replyMatch = replies.some(
           (r) =>
@@ -1613,6 +1740,7 @@ export function CommentsSidebar({
                       const cardKey = `${pageIndex}_${id}`;
                       return (
                         <CommentCard
+                          documentId={documentId}
                           readOnly={readOnly}
                           key={cardKey}
                           pageIndex={pageIndex}

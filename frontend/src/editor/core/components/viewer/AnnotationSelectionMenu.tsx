@@ -14,6 +14,11 @@ import { useActiveDocumentId } from "@editor/components/viewer/useActiveDocument
 import { useViewer } from "@editor/contexts/ViewerContext";
 import { useAnnotationMenuHandlers } from "@editor/components/viewer/useAnnotationMenuHandlers";
 import { AnnotationTypeButtons } from "@editor/components/viewer/AnnotationTypeButtons";
+import { dispatchAskAgyOpenNote } from "@editor/components/viewer/askAgyEvents";
+import {
+  hydrateAskAgyNoteFromPdf,
+  parseAgyNote,
+} from "@editor/components/viewer/askAgyNotes";
 import "@editor/components/viewer/TextSelectionMenu.css";
 
 /**
@@ -105,11 +110,47 @@ function AnnotationSelectionMenuInner({
     return false;
   }, [state, annotation?.object]);
 
+  const agyNoteContents = useMemo(() => {
+    const annObj = annotation?.object as AnnotationObject | undefined;
+    const annId = annObj?.id;
+    if (!annId) return null;
+    for (const tracked of Object.values(state.byUid)) {
+      if (tracked.object.id === annId) {
+        return tracked.object.contents ?? annObj?.contents ?? null;
+      }
+    }
+    return annObj?.contents ?? null;
+  }, [state, annotation?.object]);
+
+  const agyParsedNote = useMemo(
+    () => parseAgyNote(agyNoteContents),
+    [agyNoteContents],
+  );
+
+  // Clicking an agy squiggly/note annotation opens the agy response popup directly.
+  useEffect(() => {
+    if (!selected || !agyParsedNote || !agyNoteContents) return;
+    const annObj = annotation?.object as
+      | (AnnotationObject & { strokeColor?: string; color?: string })
+      | undefined;
+    if (annObj?.id) {
+      hydrateAskAgyNoteFromPdf(
+        documentId,
+        annObj.id,
+        agyNoteContents,
+        annObj.strokeColor ?? annObj.color,
+      );
+    }
+    dispatchAskAgyOpenNote({ documentId, noteId: agyParsedNote.id });
+    provides?.deselectAnnotation?.();
+  }, [selected, agyParsedNote, agyNoteContents, annotation?.object, documentId, provides]);
+
   // Auto-open the comments sidebar when a comment annotation is selected
   useEffect(() => {
     const annObj = annotation?.object as AnnotationObject | undefined;
     const annId = annObj?.id;
     if (!selected || !annId || pageIndex === undefined) return;
+    if (agyParsedNote) return;
     const annType = annObj?.type;
     // TEXT (type 1) = textComment; CARET (type 14) = insertText/replaceText.
     // These are always comment annotations regardless of toolId (lost after reload).
@@ -210,7 +251,7 @@ function AnnotationSelectionMenuInner({
     };
   }, [selected, updateAnchor]);
 
-  if (!selected || !annotation) return null;
+  if (!selected || !annotation || agyParsedNote) return null;
 
   const menuContent = menuPosition ? (
     <div

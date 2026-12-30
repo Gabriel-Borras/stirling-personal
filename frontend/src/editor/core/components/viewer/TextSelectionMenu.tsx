@@ -36,6 +36,7 @@ import {
   glyphPositionRatio,
   type ReadAloudFromSelectionDetail,
 } from "@editor/components/viewer/readAloudFromSelection";
+import { dispatchAskAgy } from "@editor/components/viewer/askAgyEvents";
 import "@editor/components/viewer/TextSelectionMenu.css";
 import { privateContentClassName } from "@editor/components/shared/privateContentClassName";
 
@@ -291,6 +292,43 @@ function TextSelectionMenuInner({
     selectedTool !== "pdfTextEditor" &&
     toolRegistry.pdfTextEditor != null &&
     toolAvailability.pdfTextEditor?.available !== false;
+
+  const handleAskAgySelection = useCallback(() => {
+    if (!documentId || !selection) return;
+    const formatted = selection.getFormattedSelection(documentId) ?? [];
+    const first = formatted[0];
+    const pageNumber = first ? first.pageIndex + 1 : 1;
+    const selections = formatted.map((sel) => ({
+      pageIndex: sel.pageIndex,
+      rect: sel.rect,
+      segmentRects: sel.segmentRects,
+    }));
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    const anchor = rect
+      ? { top: rect.top, left: rect.left + rect.width / 2 }
+      : undefined;
+
+    const trigger = (selectedText: string) => {
+      selection.clear(documentId);
+      dispatchAskAgy({
+        mode: "selection",
+        pageNumber,
+        selectedText,
+        selections,
+        anchor,
+      });
+    };
+
+    const selTask = selection.getSelectedText(documentId);
+    if (selTask) {
+      selTask.wait(
+        (texts) => trigger(texts.join("\n")),
+        () => trigger(""),
+      );
+    } else {
+      trigger("");
+    }
+  }, [documentId, selection]);
 
   // Opens the text editor with the selected text selected in it.
   const handleEditText = useCallback(() => {
@@ -612,6 +650,18 @@ function TextSelectionMenuInner({
               </button>
             </Tooltip>
           )}
+
+          <Tooltip label="Preguntar a agy" withArrow>
+            <button
+              type="button"
+              className="embedpdf-text-selection-btn"
+              onClick={handleAskAgySelection}
+              aria-label="Preguntar a agy"
+              data-testid="text-selection-ask-agy"
+            >
+              <Icon name="antigravity" size={20} />
+            </button>
+          </Tooltip>
         </div>
       </div>,
       document.body,

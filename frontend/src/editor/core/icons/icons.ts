@@ -389,6 +389,7 @@ import UniversalAccess from "@editor/icons/svg/stirling/universal-access.svg?rea
 import UsersPlus from "@editor/icons/svg/stirling/users-plus.svg?react";
 import Watermark from "@editor/icons/svg/stirling/watermark.svg?react";
 
+import Antigravity from "@editor/icons/svg/third-party/antigravity.svg?react";
 import Apple from "@editor/icons/svg/third-party/apple.svg?react";
 import Authentik from "@editor/icons/svg/third-party/authentik.svg?react";
 import Box from "@editor/icons/svg/third-party/box.svg?react";
@@ -824,6 +825,7 @@ export const ICONS = {
   "universal-access": { Component: UniversalAccess, kind: "stirling" },
   "users-plus": { Component: UsersPlus, kind: "stirling" },
   watermark: { Component: Watermark, kind: "stirling" },
+  antigravity: { Component: Antigravity, kind: "brand" },
   apple: { Component: Apple, kind: "brand" },
   authentik: { Component: Authentik, kind: "brand" },
   box: { Component: Box, kind: "brand" },

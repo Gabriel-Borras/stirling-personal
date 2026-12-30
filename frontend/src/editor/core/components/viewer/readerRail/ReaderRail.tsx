@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Menu } from "@mantine/core";
 
@@ -70,6 +70,10 @@ const RAIL_GROUPS: readonly (readonly RailItem[])[] = [
       id: "viewer-read-aloud",
       icon: <Icon name="volume-2" size={SIZE} />,
     },
+    {
+      id: "viewer-ask-agy-slide",
+      icon: <Icon name="antigravity" size={SIZE} />,
+    },
   ],
 ];
 
@@ -88,6 +92,9 @@ export function ReaderRail() {
     () => fileIds.find((id) => (id as string) === activeFileId) ?? null,
     [fileIds, activeFileId],
   );
+  // Auto-commit replaces openFileId with the new version ID before this callback runs.
+  const openFileIdRef = useRef(openFileId);
+  openFileIdRef.current = openFileId;
 
   // Through the guard, because closing what you are reading is a way out of it and
   // unsaved changes still deserve their prompt. Storage keeps its copy: this closes
@@ -96,7 +103,8 @@ export function ReaderRail() {
   const closeDocument = useCallback(() => {
     if (!openFileId) return;
     requestNavigation(() => {
-      void removeFiles([openFileId], false);
+      const id = openFileIdRef.current;
+      if (id) void removeFiles([id], false);
     });
   }, [openFileId, removeFiles, requestNavigation]);
 
@@ -109,6 +117,7 @@ export function ReaderRail() {
       "viewer-rotate-right": t("reader.rail.rotateRight", "Rotate right"),
       "viewer-toggle-comments": t("reader.rail.comment", "Comments"),
       "viewer-read-aloud": t("reader.rail.readAloud", "Read aloud"),
+      "viewer-ask-agy-slide": "Preguntar a agy (diapositiva)",
     }),
     [t],
   );
@@ -183,7 +192,11 @@ export function ReaderRail() {
                 // The stripe marks the one you are reading, so no tick column
                 // has to sit beside every name.
                 data-current={doc.id === activeFileId || undefined}
-                onClick={() => setActiveFileId(doc.id)}
+                onClick={() => {
+                  if (doc.id !== activeFileId) {
+                    requestNavigation(() => setActiveFileId(doc.id));
+                  }
+                }}
               >
                 <span
                   className={`reader-rail__doc-name ${privateContentClassName}`}
