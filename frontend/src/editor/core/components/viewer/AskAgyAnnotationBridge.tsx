@@ -86,7 +86,13 @@ export function AskAgyAnnotationBridge() {
     if (!documentId || !state?.byUid) return;
     for (const tracked of Object.values(state.byUid)) {
       const obj = tracked?.object as
-        | { id?: string; contents?: string; strokeColor?: string; color?: string }
+        | {
+            id?: string;
+            contents?: string;
+            strokeColor?: string;
+            color?: string;
+            pageIndex?: number;
+          }
         | undefined;
       if (obj?.id && obj.contents) {
         hydrateAskAgyNoteFromPdf(
@@ -94,6 +100,7 @@ export function AskAgyAnnotationBridge() {
           obj.id,
           obj.contents,
           obj.strokeColor ?? obj.color,
+          obj.pageIndex,
         );
       }
     }
@@ -104,7 +111,13 @@ export function AskAgyAnnotationBridge() {
     return provides.onAnnotationEvent((event) => {
       if (event.type === "loaded") return;
       const obj = event.annotation as
-        | { id?: string; contents?: string; strokeColor?: string; color?: string }
+        | {
+            id?: string;
+            contents?: string;
+            strokeColor?: string;
+            color?: string;
+            pageIndex?: number;
+          }
         | undefined;
       if (!obj?.id || !obj.contents) return;
       const parsed = parseAgyNote(obj.contents);
@@ -118,6 +131,7 @@ export function AskAgyAnnotationBridge() {
           obj.id,
           obj.contents,
           obj.strokeColor ?? obj.color,
+          obj.pageIndex,
         );
       }
     });
@@ -129,7 +143,9 @@ export function AskAgyAnnotationBridge() {
     const handleCommand = (cmd: AskAgyBridgeCommand) => {
       if (cmd.type === "delete") {
         for (const annId of cmd.note.annotationIds) {
-          provides.deleteAnnotation(cmd.note.pageIndex, annId);
+          const targetPage =
+            cmd.note.annotationPages?.[annId] ?? cmd.note.pageIndex;
+          provides.deleteAnnotation(targetPage, annId);
         }
         navActions?.setHasUnsavedChanges(true);
         return;
@@ -140,7 +156,8 @@ export function AskAgyAnnotationBridge() {
 
       if (note.annotationIds.length > 0) {
         for (const annId of note.annotationIds) {
-          provides.updateAnnotation(note.pageIndex, annId, {
+          const targetPage = note.annotationPages?.[annId] ?? note.pageIndex;
+          provides.updateAnnotation(targetPage, annId, {
             contents: serialized,
             ...(note.mode === "selection"
               ? { strokeColor: note.color, color: note.color }
@@ -152,6 +169,7 @@ export function AskAgyAnnotationBridge() {
       }
 
       const createdIds: string[] = [];
+      const annotationPages: Record<string, number> = {};
       if (note.mode === "selection" && note.selections?.length) {
         for (const sel of note.selections) {
           const annId = uuidV4();
@@ -168,6 +186,7 @@ export function AskAgyAnnotationBridge() {
             contents: serialized,
           });
           createdIds.push(annId);
+          annotationPages[annId] = sel.pageIndex;
         }
       } else if (note.mode === "slide") {
         const annId = uuidV4();
@@ -186,10 +205,16 @@ export function AskAgyAnnotationBridge() {
           contents: serialized,
         });
         createdIds.push(annId);
+        annotationPages[annId] = note.pageIndex;
       }
 
       if (createdIds.length > 0) {
-        setAskAgyNoteAnnotationIds(documentId, note.id, createdIds);
+        setAskAgyNoteAnnotationIds(
+          documentId,
+          note.id,
+          createdIds,
+          annotationPages,
+        );
         navActions?.setHasUnsavedChanges(true);
       }
     };

@@ -16,7 +16,7 @@ export function AskAgySlidePin({ documentId, pageIndex }: AskAgySlidePinProps) {
   const slideNotes = getSlideNotesForPage(documentId, pageIndex);
   if (slideNotes.length === 0) return null;
 
-  const latest = slideNotes[0];
+  const latest = slideNotes[slideNotes.length - 1];
 
   return (
     <button

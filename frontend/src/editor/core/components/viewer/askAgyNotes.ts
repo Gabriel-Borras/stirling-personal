@@ -38,6 +38,7 @@ export interface AskAgyNote {
   color: string;
   messages: AskAgyNoteMessage[];
   annotationIds: string[];
+  annotationPages?: Record<string, number>;
   updatedAt: number;
 }
 
@@ -105,6 +106,7 @@ const notesByDoc = new Map<string, Map<string, AskAgyNote>>();
 const storeListeners = new Set<StoreListener>();
 const bridgeListeners = new Map<string, Set<BridgeListener>>();
 let activeDocumentId: string | null = null;
+let activeOpenNoteId: string | null = null;
 let storeVersion = 0;
 
 function emitStoreChange() {
@@ -130,6 +132,16 @@ export function setActiveAskAgyDocumentId(documentId: string | null): void {
 
 export function getActiveAskAgyDocumentId(): string | null {
   return activeDocumentId;
+}
+
+export function setActiveOpenAskAgyNoteId(noteId: string | null): void {
+  if (activeOpenNoteId === noteId) return;
+  activeOpenNoteId = noteId;
+  emitStoreChange();
+}
+
+export function getActiveOpenAskAgyNoteId(): string | null {
+  return activeOpenNoteId;
 }
 
 export function subscribeAskAgyBridge(
@@ -169,6 +181,10 @@ export function saveAskAgyNote(note: AskAgyNote, syncPdf = true): AskAgyNote {
       note.annotationIds.length > 0
         ? note.annotationIds
         : existing?.annotationIds ?? [],
+    annotationPages:
+      note.annotationPages && Object.keys(note.annotationPages).length > 0
+        ? note.annotationPages
+        : existing?.annotationPages,
     updatedAt: Date.now(),
   };
   docMap.set(merged.id, merged);
@@ -183,10 +199,15 @@ export function setAskAgyNoteAnnotationIds(
   documentId: string,
   noteId: string,
   annotationIds: string[],
+  annotationPages?: Record<string, number>,
 ): void {
   const existing = notesByDoc.get(documentId)?.get(noteId);
   if (!existing) return;
-  notesByDoc.get(documentId)?.set(noteId, { ...existing, annotationIds });
+  notesByDoc.get(documentId)?.set(noteId, {
+    ...existing,
+    annotationIds,
+    annotationPages: annotationPages ?? existing.annotationPages,
+  });
   emitStoreChange();
 }
 
@@ -199,6 +220,9 @@ export function deleteAskAgyNote(
   const existing = docMap?.get(noteId);
   if (!existing) return;
   docMap?.delete(noteId);
+  if (activeOpenNoteId === noteId) {
+    activeOpenNoteId = null;
+  }
   emitStoreChange();
   if (syncPdf) {
     dispatchBridgeCommand(documentId, { type: "delete", note: existing });
@@ -234,6 +258,7 @@ export function hydrateAskAgyNoteFromPdf(
   annotationId: string,
   contents: string,
   fallbackColor?: string,
+  pageIndex?: number,
 ): AskAgyNote | null {
   const parsed = parseAgyNote(contents);
   if (!parsed) return null;
@@ -242,6 +267,14 @@ export function hydrateAskAgyNoteFromPdf(
   const annotationIds = existing
     ? Array.from(new Set([...existing.annotationIds, annotationId]))
     : [annotationId];
+  const resolvedPage =
+    typeof pageIndex === "number"
+      ? pageIndex
+      : existing?.annotationPages?.[annotationId] ?? parsed.pageIndex;
+  const annotationPages: Record<string, number> = {
+    ...(existing?.annotationPages ?? {}),
+    [annotationId]: resolvedPage,
+  };
 
   const hydrated: AskAgyNote = {
     id: parsed.id,
@@ -254,6 +287,7 @@ export function hydrateAskAgyNoteFromPdf(
     color: parsed.color || fallbackColor || AGY_DEFAULT_SQUIGGLY_COLOR,
     messages: parsed.messages,
     annotationIds,
+    annotationPages,
     updatedAt: parsed.updatedAt,
   };
   docMap.set(hydrated.id, hydrated);
