@@ -58,6 +58,10 @@ const MAX_DOCKED_WIDTH = 680;
 const DOCK_SNAP_THRESHOLD = 56;
 const VIEWPORT_MARGIN = 16;
 const PREFS_STORAGE_KEY = "stirling_ask_agy_prefs";
+const DEFAULT_AUTO_PROMPTS = new Set([
+  "Explícame este fragmento",
+  "Explícame esta diapositiva",
+]);
 
 interface AskAgyPrefs {
   isDocked: boolean;
@@ -365,6 +369,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
     initialPrefsRef.current.defaultColor,
   );
   const [draft, setDraft] = useState("");
+  const [showFollowUp, setShowFollowUp] = useState(false);
   const [messages, setMessages] = useState<AskAgyNoteMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -412,6 +417,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
       setMessages(note.messages);
       setErrorMessage(null);
       setDraft("");
+      setShowFollowUp(false);
       setPopupRect((prev) => clampPopupRect(prev));
       setStage("response");
       if (isAgyAvailableRef.current) {
@@ -797,6 +803,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
       const assistantId = `a-${Date.now() + 1}`;
 
       setDraft("");
+      setShowFollowUp(false);
       setErrorMessage(null);
       setIsStreaming(true);
 
@@ -1082,7 +1089,20 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
 
   const handleClose = () => {
     clearTimers();
+    setShowFollowUp(false);
     setStage("closed");
+  };
+
+  const handleToggleFollowUp = () => {
+    setShowFollowUp((prev) => {
+      const next = !prev;
+      if (next) {
+        window.requestAnimationFrame(() => {
+          followupInputRef.current?.focus();
+        });
+      }
+      return next;
+    });
   };
 
   const handleCopy = (id: string, text: string) => {
@@ -1282,6 +1302,21 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
             </div>
           )}
 
+          {isAgyAvailable && (
+            <button
+              type="button"
+              className={`ask-agy-icon-btn${
+                showFollowUp ? " ask-agy-icon-btn--active" : ""
+              }`}
+              onClick={handleToggleFollowUp}
+              title="Seguir preguntando"
+              aria-label="Seguir preguntando"
+              aria-pressed={showFollowUp}
+            >
+              <Icon name="corner-down-right" size={14} />
+            </button>
+          )}
+
           {mode === "slide" && isAgyAvailable && (
             <button
               type="button"
@@ -1367,92 +1402,108 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
       )}
 
       <div className="ask-agy-messages">
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={`ask-agy-msg ask-agy-msg--${msg.role}`}
-          >
-            <div className="ask-agy-bubble">
-              {msg.role === "assistant" ? (
-                msg.content ? (
+        {messages.map((msg, idx) => {
+          const isDefaultPrompt =
+            idx === 0 &&
+            msg.role === "user" &&
+            DEFAULT_AUTO_PROMPTS.has(msg.content.trim());
+          if (isDefaultPrompt) return null;
+
+          if (msg.role === "user") {
+            return (
+              <div key={msg.id} className="ask-agy-note-question">
+                <Icon name="corner-down-right" size={12} />
+                <span>{msg.content}</span>
+              </div>
+            );
+          }
+
+          return (
+            <div key={msg.id} className="ask-agy-note-entry">
+              <div className="ask-agy-note-body">
+                {msg.content ? (
                   <div className="ask-agy-markdown">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
                       {msg.content}
                     </ReactMarkdown>
                   </div>
                 ) : (
-                  "Pensando…"
-                )
-              ) : (
-                msg.content
+                  <span className="ask-agy-note-thinking">Pensando…</span>
+                )}
+              </div>
+              {msg.content && (
+                <div className="ask-agy-msg-footer">
+                  <span>
+                    {msg.captureDeleted
+                      ? "Nota guardada"
+                      : activeNoteId
+                        ? "Nota guardada"
+                        : ""}
+                  </span>
+                  <button
+                    type="button"
+                    className="ask-agy-copy-btn"
+                    onClick={() => handleCopy(msg.id, msg.content)}
+                  >
+                    <Icon
+                      name={copiedId === msg.id ? "check" : "copy"}
+                      size={12}
+                    />
+                    <span>{copiedId === msg.id ? "Copiado" : "Copiar"}</span>
+                  </button>
+                </div>
               )}
             </div>
-            {msg.role === "assistant" && msg.content && (
-              <div className="ask-agy-msg-footer">
-                <span>
-                  {msg.captureDeleted
-                    ? "Captura eliminada · Nota guardada"
-                    : activeNoteId
-                      ? "Nota guardada"
-                      : ""}
-                </span>
-                <button
-                  type="button"
-                  className="ask-agy-copy-btn"
-                  onClick={() => handleCopy(msg.id, msg.content)}
-                >
-                  <Icon
-                    name={copiedId === msg.id ? "check" : "copy"}
-                    size={12}
-                  />
-                  <span>{copiedId === msg.id ? "Copiado" : "Copiar"}</span>
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
+          );
+        })}
         <div ref={messagesEndRef} />
       </div>
 
       {isAgyAvailable ? (
-        <div className="ask-agy-followup">
-          <input
-            ref={followupInputRef}
-            type="text"
-            className="ask-agy-followup-input"
-            placeholder="Seguir conversando con agy…"
-            value={draft}
-            onChange={(e) => setDraft(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && draft.trim()) {
-                e.preventDefault();
-                sendMessage(true);
-              }
-            }}
-          />
-          {isStreaming ? (
-            <button
-              type="button"
-              className="ask-agy-pill-submit ask-agy-pill-submit--stop"
-              onClick={clearTimers}
-              aria-label="Cancelar"
-              title="Cancelar"
-            >
-              <Icon name="square" size={14} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="ask-agy-pill-submit"
-              disabled={!draft.trim()}
-              onClick={() => void sendMessage(true)}
-              aria-label="Enviar seguimiento"
-              title="Enviar"
-            >
-              <Icon name="send" size={15} />
-            </button>
-          )}
-        </div>
+        (showFollowUp || isStreaming) && (
+          <div className="ask-agy-followup">
+            <input
+              ref={followupInputRef}
+              type="text"
+              className="ask-agy-followup-input"
+              placeholder="Añadir pregunta a esta nota…"
+              value={draft}
+              onChange={(e) => setDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setShowFollowUp(false);
+                } else if (e.key === "Enter" && draft.trim()) {
+                  e.preventDefault();
+                  sendMessage(true);
+                }
+              }}
+            />
+            {isStreaming ? (
+              <button
+                type="button"
+                className="ask-agy-pill-submit ask-agy-pill-submit--stop"
+                onClick={clearTimers}
+                aria-label="Cancelar"
+                title="Cancelar"
+              >
+                <Icon name="square" size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ask-agy-pill-submit"
+                disabled={!draft.trim()}
+                onClick={() => void sendMessage(true)}
+                aria-label="Enviar seguimiento"
+                title="Enviar"
+              >
+                <Icon name="send" size={15} />
+              </button>
+            )}
+          </div>
+        )
       ) : (
         <div className="ask-agy-readonly-notice">
           Modo solo lectura · puente local de agy no disponible
