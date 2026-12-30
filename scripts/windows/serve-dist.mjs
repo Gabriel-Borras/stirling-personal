@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -385,6 +385,71 @@ function resolveStaticPath(pathname) {
   return resolved;
 }
 
+const ALLOWED_LOCAL_ORIGINS = new Set([
+  `http://${HOST}:${PORT}`,
+  `http://localhost:${PORT}`,
+]);
+
+let cachedAgyAvailable = null;
+
+function checkAgyAvailable() {
+  if (cachedAgyAvailable !== null) {
+    return cachedAgyAvailable;
+  }
+  try {
+    const localAppData = process.env.LOCALAPPDATA || "";
+    if (localAppData) {
+      const candidate = path.join(localAppData, "agy", "bin", "agy.exe");
+      if (fs.existsSync(candidate)) {
+        cachedAgyAvailable = true;
+        return true;
+      }
+    }
+    const cmd = process.platform === "win32" ? "where" : "which";
+    const result = spawnSync(cmd, ["agy"], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 2000,
+    });
+    cachedAgyAvailable = !result.error && result.status === 0;
+    return cachedAgyAvailable;
+  } catch {
+    cachedAgyAvailable = false;
+    return false;
+  }
+}
+
+function isAllowedLocalOrigin(req, { requireOrigin = false } = {}) {
+  const secFetchSite = req.headers["sec-fetch-site"];
+  if (secFetchSite !== undefined) {
+    if (typeof secFetchSite !== "string" || secFetchSite.toLowerCase() !== "same-origin") {
+      return false;
+    }
+  }
+
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== "") {
+    return typeof origin === "string" && ALLOWED_LOCAL_ORIGINS.has(origin);
+  }
+
+  return !requireOrigin;
+}
+
+function handleAgyHealth(req, res) {
+  if (req.method !== "GET") {
+    res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Method Not Allowed");
+    return;
+  }
+
+  if (!isAllowedLocalOrigin(req, { requireOrigin: false })) {
+    sendJson(res, 403, { ok: false, error: "Forbidden origin" });
+    return;
+  }
+
+  sendJson(res, 200, { ok: true, available: checkAgyAvailable() });
+}
+
 function resolveAgyExecutable() {
   const localAppData = process.env.LOCALAPPDATA || "";
   if (localAppData) {
@@ -508,13 +573,8 @@ function handleAgyAsk(req, res) {
     return;
   }
 
-  const origin = req.headers.origin;
-  const allowedOrigins = new Set([
-    `http://${HOST}:${PORT}`,
-    `http://localhost:${PORT}`,
-  ]);
-  if (typeof origin === "string" && origin && !allowedOrigins.has(origin)) {
-    sendJson(res, 403, { error: "Forbidden origin" });
+  if (!isAllowedLocalOrigin(req, { requireOrigin: true })) {
+    sendJson(res, 403, { ok: false, error: "Forbidden origin" });
     return;
   }
 
@@ -553,10 +613,7 @@ function handleAgyAsk(req, res) {
       typeof body?.conversationId === "string" ? body.conversationId.trim() : "";
     const isFollowUp = Boolean(body?.isFollowUp && conversationId);
 
-    const knownPdfPath =
-      (typeof body?.pdfPath === "string" && body.pdfPath.trim()) ||
-      (fileName ? recentLocalPathsByName.get(fileName) : "") ||
-      "";
+    const knownPdfPath = (fileName ? recentLocalPathsByName.get(fileName) : "") || "";
     const pdfPath = knownPdfPath && fs.existsSync(knownPdfPath) ? knownPdfPath : "";
 
     let capturePath = "";
@@ -710,6 +767,11 @@ function handleAgyAsk(req, res) {
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
+
+  if (url.pathname === "/__local/agy/health") {
+    handleAgyHealth(req, res);
+    return;
+  }
 
   if (url.pathname === "/__local/agy/ask") {
     handleAgyAsk(req, res);
