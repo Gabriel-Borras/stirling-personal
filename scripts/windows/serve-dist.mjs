@@ -776,7 +776,8 @@ function handleAgyAsk(req, res) {
         }
       });
 
-      req.on("close", () => {
+      res.on("close", () => {
+        if (res.writableEnded) return;
         aborted = true;
         if (!settled) {
           settled = true;
@@ -846,7 +847,8 @@ function handleAgyAsk(req, res) {
       stdout += d;
     });
 
-    req.on("close", () => {
+    res.on("close", () => {
+      if (res.writableEnded) return;
       aborted = true;
       if (!settled) {
         settled = true;
