@@ -14,7 +14,7 @@ This repository is a public open-source fork intended to be cloned and used out-
    - Quality checks pass (`npx vite build` + relevant `task <area>:check` / tests).
    - Setup/usage instructions updated if new prerequisites were introduced.
 4. **Active internal projects (current status):**
-   - `proj/ask-agy` — WIP (local only, do not merge to `main` yet).
+   - `proj/ask-agy` — audited and merged into local `main` (includes `/__local/agy/health` OSS fallback, same-origin hardening in `serve-dist.mjs`, portal prompt pill fix, multipage annotation tracking, and dynamic dashed Bezier tether between opened selection notes and highlighted PDF text).
 
 ## Taskfile (Recommended)
 
