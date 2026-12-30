@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Menu } from "@mantine/core";
 
@@ -15,6 +15,7 @@ import {
 import { useFilesModalContext } from "@editor/contexts/FilesModalContext";
 import { truncateCenter } from "@editor/utils/textUtils";
 import { isStirlingFile } from "@editor/types/fileContext";
+import { useAskAgyAvailability } from "@editor/components/viewer/useAskAgyAvailability";
 import "@editor/components/viewer/readerRail/ReaderRail.css";
 import { privateContentClassName } from "@editor/components/shared/privateContentClassName";
 
@@ -70,6 +71,10 @@ const RAIL_GROUPS: readonly (readonly RailItem[])[] = [
       id: "viewer-read-aloud",
       icon: <Icon name="volume-2" size={SIZE} />,
     },
+    {
+      id: "viewer-ask-agy-slide",
+      icon: <Icon name="antigravity" size={SIZE} />,
+    },
   ],
 ];
 
@@ -81,6 +86,7 @@ export function ReaderRail() {
   const { openFilesModal } = useFilesModalContext();
   const { requestNavigation } = useNavigationGuard();
   const { files, fileIds } = useAllFiles();
+  const isAgyAvailable = useAskAgyAvailability();
 
   // Resolved against the workbench's own ids, so a close cannot act on a document
   // the viewer has not caught up with.
@@ -88,6 +94,9 @@ export function ReaderRail() {
     () => fileIds.find((id) => (id as string) === activeFileId) ?? null,
     [fileIds, activeFileId],
   );
+  // Auto-commit replaces openFileId with the new version ID before this callback runs.
+  const openFileIdRef = useRef(openFileId);
+  openFileIdRef.current = openFileId;
 
   // Through the guard, because closing what you are reading is a way out of it and
   // unsaved changes still deserve their prompt. Storage keeps its copy: this closes
@@ -96,7 +105,8 @@ export function ReaderRail() {
   const closeDocument = useCallback(() => {
     if (!openFileId) return;
     requestNavigation(() => {
-      void removeFiles([openFileId], false);
+      const id = openFileIdRef.current;
+      if (id) void removeFiles([id], false);
     });
   }, [openFileId, removeFiles, requestNavigation]);
 
@@ -109,6 +119,7 @@ export function ReaderRail() {
       "viewer-rotate-right": t("reader.rail.rotateRight", "Rotate right"),
       "viewer-toggle-comments": t("reader.rail.comment", "Comments"),
       "viewer-read-aloud": t("reader.rail.readAloud", "Read aloud"),
+      "viewer-ask-agy-slide": "Preguntar a agy (diapositiva)",
     }),
     [t],
   );
@@ -126,6 +137,16 @@ export function ReaderRail() {
   const registered = useMemo(
     () => new Map(buttons.map((button) => [button.id, button])),
     [buttons],
+  );
+
+  const visibleRailGroups = useMemo(
+    () =>
+      RAIL_GROUPS.map((group) =>
+        group.filter(
+          (item) => isAgyAvailable || item.id !== "viewer-ask-agy-slide",
+        ),
+      ).filter((group) => group.length > 0),
+    [isAgyAvailable],
   );
 
   return (
@@ -183,7 +204,11 @@ export function ReaderRail() {
                 // The stripe marks the one you are reading, so no tick column
                 // has to sit beside every name.
                 data-current={doc.id === activeFileId || undefined}
-                onClick={() => setActiveFileId(doc.id)}
+                onClick={() => {
+                  if (doc.id !== activeFileId) {
+                    requestNavigation(() => setActiveFileId(doc.id));
+                  }
+                }}
               >
                 <span
                   className={`reader-rail__doc-name ${privateContentClassName}`}
@@ -206,7 +231,7 @@ export function ReaderRail() {
         </Menu>
         <div className="reader-rail__divider" />
       </div>
-      {RAIL_GROUPS.map((group, index) => (
+      {visibleRailGroups.map((group, index) => (
         <div className="reader-rail__group" key={group[0].id}>
           {index > 0 && <div className="reader-rail__divider" />}
           {group.map((item) => {

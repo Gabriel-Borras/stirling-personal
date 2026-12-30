@@ -89,6 +89,13 @@ import { ThumbnailAPIBridge } from "@editor/components/viewer/ThumbnailAPIBridge
 import { RotateAPIBridge } from "@editor/components/viewer/RotateAPIBridge";
 import { SignatureAPIBridge } from "@editor/components/viewer/SignatureAPIBridge";
 import { AnnotationAPIBridge } from "@editor/components/viewer/AnnotationAPIBridge";
+import { AskAgyAnnotationBridge } from "@editor/components/viewer/AskAgyAnnotationBridge";
+import { AskAgySlidePin } from "@editor/components/viewer/AskAgySlidePin";
+import {
+  getActiveOpenAskAgyNoteId,
+  parseAgyNote,
+  useAskAgyStoreVersion,
+} from "@editor/components/viewer/askAgyNotes";
 import { HistoryAPIBridge } from "@editor/components/viewer/HistoryAPIBridge";
 import type {
   SignatureAPI,
@@ -319,11 +326,108 @@ function LinkStyling({
   );
 }
 
+interface AskAgySquigglyOverlayProps {
+  currentObject: PdfAnnotationObject;
+  scale: number;
+  onClick?: React.ComponentProps<"div">["onPointerDown"];
+  appearanceActive?: boolean;
+}
+
+function AskAgySquigglyOverlay({
+  currentObject,
+  scale,
+  onClick,
+  appearanceActive,
+}: AskAgySquigglyOverlayProps) {
+  useAskAgyStoreVersion();
+  if (currentObject.type !== PdfAnnotationSubtype.SQUIGGLY) return null;
+
+  const noteId = parseAgyNote(currentObject.contents)?.id;
+  const isActive = Boolean(noteId && getActiveOpenAskAgyNoteId() === noteId);
+  const resolvedColor = currentObject.strokeColor ?? currentObject.color ?? "#111111";
+  const amplitude = 1.15 * scale;
+  const period = 5 * scale;
+  const strokeWidth = Math.max(0.9, 0.72 * scale);
+  const boxHeight = amplitude * 2 + strokeWidth;
+  const midY = boxHeight / 2;
+  // icon-lint-allow: runtime-generated-svg -- scales squiggly wave geometry to current PDF zoom
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${period}" height="${boxHeight}" viewBox="0 0 ${period} ${boxHeight}"><path d="M0 ${midY} Q ${period / 4} ${midY - amplitude} ${period / 2} ${midY} T ${period} ${midY}" fill="none" stroke="${resolvedColor}" stroke-width="${strokeWidth}" stroke-linecap="round"/></svg>`;
+  const svgDataUri = `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
+  const rect = currentObject.rect;
+  const segmentRects = currentObject.segmentRects ?? [];
+
+  return (
+    <>
+      {segmentRects.map((r, i) => (
+        <div
+          key={i}
+          data-ask-agy-note-id={noteId}
+          onPointerDown={onClick}
+          style={{
+            position: "absolute",
+            left: (rect ? r.origin.x - rect.origin.x : r.origin.x) * scale,
+            top: (rect ? r.origin.y - rect.origin.y : r.origin.y) * scale,
+            width: r.size.width * scale,
+            height: r.size.height * scale,
+            background: isActive
+              ? `color-mix(in srgb, ${resolvedColor} 14%, transparent)`
+              : "transparent",
+            borderRadius: isActive ? 3 : 0,
+            pointerEvents: onClick ? "auto" : "none",
+            cursor: onClick ? "pointer" : "default",
+            zIndex: onClick ? 1 : 0,
+          }}
+        >
+          {!appearanceActive && (
+            <div
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: 0,
+                width: "100%",
+                height: boxHeight,
+                backgroundImage: svgDataUri,
+                backgroundRepeat: "repeat-x",
+                backgroundSize: `${period}px ${boxHeight}px`,
+                opacity: currentObject.opacity ?? 1,
+                pointerEvents: "none",
+              }}
+            />
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
 // Replaces the built-in link renderer, so every field it drops is a decision:
 // no selectOverride, because the default selects a threaded reply link itself
 // rather than its parent, and no renderLocked, because a locked link needs no
 // hit target of its own.
 const LINK_RENDERERS: BoxedAnnotationRenderer[] = [
+  {
+    id: "agy-squiggly",
+    matches: (annotation) =>
+      annotation.type === PdfAnnotationSubtype.SQUIGGLY &&
+      parseAgyNote(annotation.contents) !== null,
+    render: ({ currentObject, scale, onClick, appearanceActive }) => (
+      <AskAgySquigglyOverlay
+        currentObject={currentObject}
+        scale={scale}
+        onClick={onClick}
+        appearanceActive={appearanceActive}
+      />
+    ),
+    zIndex: 0,
+  },
+  {
+    id: "agy-slide-note-hidden",
+    matches: (annotation) =>
+      annotation.type === PdfAnnotationSubtype.TEXT &&
+      parseAgyNote(annotation.contents) !== null,
+    render: () => <></>,
+    zIndex: 0,
+  },
   {
     id: "link",
     matches: (annotation) => annotation.type === PdfAnnotationSubtype.LINK,
@@ -724,6 +828,9 @@ function PageLayers({
   const overlays = (
     <>
       <CustomSearchLayer documentId={documentId} pageIndex={pageIndex} />
+      {showBakedAnnotations && (
+        <AskAgySlidePin documentId={documentId} pageIndex={pageIndex} />
+      )}
       <PageTextSelection
         documentId={documentId}
         pageIndex={pageIndex}
@@ -1033,6 +1140,7 @@ function EditingBridges({
       {/* Pending redactions must remain available to Save & Leave in other editing tools. */}
       <RedactionPendingTracker ref={redactionTrackerRef} />
       {enableAnnotations && <AnnotationAPIBridge ref={annotationApiRef} />}
+      {enableAnnotations && <AskAgyAnnotationBridge />}
     </>
   );
 }

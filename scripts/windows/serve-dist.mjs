@@ -2,6 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -9,6 +10,7 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 const DIST_DIR = path.resolve(REPO_ROOT, "frontend/dist");
 const PROFILE_DIR = path.resolve(REPO_ROOT, ".stirling-app-profile");
 const LOCAL_TOKEN_FILE = path.join(PROFILE_DIR, ".local-token");
+const AGY_CAPTURES_DIR = path.join(PROFILE_DIR, "agy-captures");
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.STIRLING_PORT) || 4175;
 const BACKEND_HOST = process.env.STIRLING_BACKEND_HOST || "127.0.0.1";
@@ -16,8 +18,11 @@ const BACKEND_PORT = Number(process.env.STIRLING_BACKEND_PORT) || 8080;
 
 const LOCAL_TOKEN = crypto.randomBytes(32).toString("hex");
 const LOCAL_FILE_TTL_MS = 10 * 60 * 1000;
+const AGY_MAX_BODY_BYTES = 12 * 1024 * 1024; // 12 MB cap for slide PNG payloads
 const localFiles = new Map();
+const recentLocalPathsByName = new Map();
 const sseClients = new Set();
+const activeAgyChildren = new Set();
 
 function handleLocalEvents(req, res) {
   if (req.method !== "GET") {
@@ -135,6 +140,7 @@ function handleLocalOpen(req, res) {
         fileName,
         expiresAt: Date.now() + LOCAL_FILE_TTL_MS,
       });
+      recentLocalPathsByName.set(fileName, filePath);
 
       const delivered = broadcastLocalOpen({ id, fileName });
       sendJson(res, 200, { id, fileName, delivered });
@@ -379,8 +385,398 @@ function resolveStaticPath(pathname) {
   return resolved;
 }
 
+const ALLOWED_LOCAL_ORIGINS = new Set([
+  `http://${HOST}:${PORT}`,
+  `http://localhost:${PORT}`,
+]);
+
+let cachedAgyAvailable = null;
+
+function checkAgyAvailable() {
+  if (cachedAgyAvailable !== null) {
+    return cachedAgyAvailable;
+  }
+  try {
+    const localAppData = process.env.LOCALAPPDATA || "";
+    if (localAppData) {
+      const candidate = path.join(localAppData, "agy", "bin", "agy.exe");
+      if (fs.existsSync(candidate)) {
+        cachedAgyAvailable = true;
+        return true;
+      }
+    }
+    const cmd = process.platform === "win32" ? "where" : "which";
+    const result = spawnSync(cmd, ["agy"], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 2000,
+    });
+    cachedAgyAvailable = !result.error && result.status === 0;
+    return cachedAgyAvailable;
+  } catch {
+    cachedAgyAvailable = false;
+    return false;
+  }
+}
+
+function isAllowedLocalOrigin(req, { requireOrigin = false } = {}) {
+  const secFetchSite = req.headers["sec-fetch-site"];
+  if (secFetchSite !== undefined) {
+    if (typeof secFetchSite !== "string" || secFetchSite.toLowerCase() !== "same-origin") {
+      return false;
+    }
+  }
+
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== "") {
+    return typeof origin === "string" && ALLOWED_LOCAL_ORIGINS.has(origin);
+  }
+
+  return !requireOrigin;
+}
+
+function handleAgyHealth(req, res) {
+  if (req.method !== "GET") {
+    res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Method Not Allowed");
+    return;
+  }
+
+  if (!isAllowedLocalOrigin(req, { requireOrigin: false })) {
+    sendJson(res, 403, { ok: false, error: "Forbidden origin" });
+    return;
+  }
+
+  sendJson(res, 200, { ok: true, available: checkAgyAvailable() });
+}
+
+function resolveAgyExecutable() {
+  const localAppData = process.env.LOCALAPPDATA || "";
+  if (localAppData) {
+    const candidate = path.join(localAppData, "agy", "bin", "agy.exe");
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return "agy";
+}
+
+function safeDeleteSlideCapture(filePath) {
+  if (!filePath || typeof filePath !== "string") return false;
+  try {
+    const resolvedDir = path.resolve(AGY_CAPTURES_DIR);
+    const resolvedFile = path.resolve(filePath);
+    const base = path.basename(resolvedFile);
+    if (
+      path.dirname(resolvedFile) !== resolvedDir ||
+      !base.startsWith("slide-") ||
+      !base.endsWith(".png")
+    ) {
+      return false;
+    }
+    if (fs.existsSync(resolvedFile)) {
+      fs.unlinkSync(resolvedFile);
+      return true;
+    }
+  } catch {
+    // Ignore already-deleted or locked capture files
+  }
+  return false;
+}
+
+function sweepLeftoverSlideCaptures() {
+  try {
+    if (!fs.existsSync(AGY_CAPTURES_DIR)) return;
+    for (const name of fs.readdirSync(AGY_CAPTURES_DIR)) {
+      if (name.startsWith("slide-") && name.endsWith(".png")) {
+        safeDeleteSlideCapture(path.join(AGY_CAPTURES_DIR, name));
+      }
+    }
+  } catch {
+    // Ignore sweep errors on startup/shutdown
+  }
+}
+
+function buildAgyPrompt({
+  mode,
+  userPrompt,
+  pageNumber,
+  pdfPath,
+  selectedText,
+  imagePath,
+  isFollowUp,
+}) {
+  const question =
+    (typeof userPrompt === "string" ? userPrompt.trim() : "") ||
+    (mode === "selection"
+      ? "Explica con claridad este fragmento."
+      : "Explica y resume esta diapositiva.");
+
+  if (isFollowUp) {
+    return question;
+  }
+
+  const lines = [
+    "Actúa como un tutor universitario claro, preciso y directo.",
+    "Responde en español, con estructura concisa (viñetas cortas y fórmulas legibles si aplican), sin relleno ni rodeos.",
+    "",
+    "[CONTEXTO DEL DOCUMENTO]",
+    `- Archivo PDF: ${pdfPath || "(ruta local no disponible)"}`,
+    `- Página actual: ${pageNumber}`,
+    "- Si te falta contexto para responder con rigor (definiciones previas, notación o ejercicios anteriores), consulta otras páginas del PDF indicado.",
+    "",
+  ];
+
+  if (mode === "selection") {
+    lines.push(
+      "[TEXTO SELECCIONADO POR EL ESTUDIANTE]",
+      (typeof selectedText === "string" ? selectedText.trim() : "") || "(sin texto)",
+      "",
+    );
+  } else {
+    lines.push(
+      "[DIAPOSITIVA CAPTURADA]",
+      `Lee la imagen de la diapositiva en: ${imagePath}`,
+      "",
+    );
+  }
+
+  lines.push("[CONSULTA DEL ESTUDIANTE]", question);
+  return lines.join("\n");
+}
+
+function parseAgyJsonOutput(stdout) {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const lines = trimmed.split(/\r?\n/).reverse();
+    for (const line of lines) {
+      const candidate = line.trim();
+      if (candidate.startsWith("{") && candidate.endsWith("}")) {
+        try {
+          return JSON.parse(candidate);
+        } catch {
+          // keep trying earlier lines
+        }
+      }
+    }
+    return null;
+  }
+}
+
+function handleAgyAsk(req, res) {
+  if (req.method !== "POST") {
+    res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Method Not Allowed");
+    return;
+  }
+
+  if (!isAllowedLocalOrigin(req, { requireOrigin: true })) {
+    sendJson(res, 403, { ok: false, error: "Forbidden origin" });
+    return;
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+  let aborted = false;
+
+  req.on("data", (chunk) => {
+    totalBytes += chunk.length;
+    if (totalBytes <= AGY_MAX_BODY_BYTES) {
+      chunks.push(chunk);
+    }
+  });
+
+  req.on("end", () => {
+    if (aborted) return;
+    if (totalBytes > AGY_MAX_BODY_BYTES) {
+      sendJson(res, 413, { error: "Payload too large" });
+      return;
+    }
+
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      sendJson(res, 400, { error: "Invalid JSON" });
+      return;
+    }
+
+    const mode = body?.mode === "selection" ? "selection" : "slide";
+    const pageNumber = Number(body?.pageNumber) || 1;
+    const fileName = typeof body?.fileName === "string" ? body.fileName.trim() : "";
+    const userPrompt = typeof body?.userPrompt === "string" ? body.userPrompt : "";
+    const selectedText = typeof body?.selectedText === "string" ? body.selectedText : "";
+    const conversationId =
+      typeof body?.conversationId === "string" ? body.conversationId.trim() : "";
+    const isFollowUp = Boolean(body?.isFollowUp && conversationId);
+
+    const knownPdfPath = (fileName ? recentLocalPathsByName.get(fileName) : "") || "";
+    const pdfPath = knownPdfPath && fs.existsSync(knownPdfPath) ? knownPdfPath : "";
+
+    let capturePath = "";
+    try {
+      fs.mkdirSync(AGY_CAPTURES_DIR, { recursive: true });
+      if (mode === "slide" && !isFollowUp && typeof body?.imageDataUrl === "string") {
+        const match = body.imageDataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+        if (match) {
+          const pngBuffer = Buffer.from(match[1], "base64");
+          capturePath = path.join(AGY_CAPTURES_DIR, `slide-${crypto.randomUUID()}.png`);
+          fs.writeFileSync(capturePath, pngBuffer);
+        }
+      }
+    } catch (err) {
+      safeDeleteSlideCapture(capturePath);
+      sendJson(res, 500, {
+        error: `No se pudo preparar la captura temporal: ${err?.message || err}`,
+      });
+      return;
+    }
+
+    if (mode === "slide" && !isFollowUp && !capturePath) {
+      sendJson(res, 400, { error: "Falta la captura PNG de la diapositiva." });
+      return;
+    }
+
+    const finalPrompt = buildAgyPrompt({
+      mode,
+      userPrompt,
+      pageNumber,
+      pdfPath,
+      selectedText,
+      imagePath: capturePath,
+      isFollowUp,
+    });
+
+    const agyArgs = [];
+    if (conversationId) {
+      agyArgs.push("--conversation", conversationId);
+    }
+    if (pdfPath) {
+      agyArgs.push("--add-dir", path.dirname(pdfPath));
+    }
+    agyArgs.push(
+      "--mode",
+      "auto",
+      "--disable-slash-commands",
+      "--output-format",
+      "json",
+      "--print-timeout",
+      "120s",
+      "-p",
+      finalPrompt,
+    );
+
+    const agyExe = resolveAgyExecutable();
+    let child;
+    try {
+      child = spawn(agyExe, agyArgs, {
+        cwd: AGY_CAPTURES_DIR,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      safeDeleteSlideCapture(capturePath);
+      sendJson(res, 500, {
+        error: `No se pudo iniciar agy: ${err?.message || err}`,
+      });
+      return;
+    }
+
+    activeAgyChildren.add(child);
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+
+    const cleanup = () => {
+      activeAgyChildren.delete(child);
+      return safeDeleteSlideCapture(capturePath);
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+    });
+
+    req.on("close", () => {
+      aborted = true;
+      if (!settled) {
+        settled = true;
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        cleanup();
+      }
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      sendJson(res, 500, {
+        error: `Error ejecutando agy (${agyExe}): ${err?.message || err}`,
+      });
+    });
+
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      const captureDeleted = cleanup();
+      const parsed = parseAgyJsonOutput(stdout);
+
+      if (parsed && parsed.status === "SUCCESS" && typeof parsed.response === "string") {
+        sendJson(res, 200, {
+          ok: true,
+          response: parsed.response.trim(),
+          conversationId: parsed.conversation_id || conversationId || "",
+          captureDeleted,
+        });
+        return;
+      }
+
+      if (code === 0 && stdout.trim()) {
+        sendJson(res, 200, {
+          ok: true,
+          response: stdout.trim(),
+          conversationId: conversationId || "",
+          captureDeleted,
+        });
+        return;
+      }
+
+      const errMsg =
+        parsed?.error ||
+        stderr.trim() ||
+        `agy terminó con código ${code ?? "desconocido"}`;
+      sendJson(res, 502, {
+        ok: false,
+        error: errMsg,
+        captureDeleted,
+      });
+    });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
+
+  if (url.pathname === "/__local/agy/health") {
+    handleAgyHealth(req, res);
+    return;
+  }
+
+  if (url.pathname === "/__local/agy/ask") {
+    handleAgyAsk(req, res);
+    return;
+  }
 
   if (url.pathname === "/__local/open") {
     handleLocalOpen(req, res);
@@ -441,12 +837,22 @@ const server = http.createServer((req, res) => {
 });
 
 writeLocalTokenFile();
+sweepLeftoverSlideCaptures();
 
 server.listen(PORT, HOST, () => {
   console.log(`Stirling-PDF static server listening on http://${HOST}:${PORT}`);
 });
 
 function shutdown() {
+  for (const child of activeAgyChildren) {
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+  }
+  activeAgyChildren.clear();
+  sweepLeftoverSlideCaptures();
   try {
     fs.unlinkSync(LOCAL_TOKEN_FILE);
   } catch {

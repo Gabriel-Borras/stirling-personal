@@ -6,6 +6,7 @@ import {
   type ViewerProps,
 } from "@editor/components/viewer/NonPdfViewer";
 import { AttachmentSidebar } from "@editor/components/viewer/AttachmentSidebar";
+import { AskAgyPanel } from "@editor/components/viewer/AskAgyPanel";
 import { usePortfolioSession } from "@editor/components/viewer/hooks/usePortfolioSession";
 import { useAllFiles } from "@editor/contexts/FileContext";
 import { useViewer } from "@editor/contexts/ViewerContext";
@@ -73,29 +74,23 @@ const Viewer = (props: ViewerProps & SignatureOverlayPassThrough) => {
       <EmbedPdfViewer {...props} portfolioPinned={portfolio !== null} />
     );
 
-  if (!portfolio) return viewer;
-
-  // The panel is fixed-positioned against its nearest contained ancestor, which
-  // inside the PDF viewer is that viewer's own root. Above both viewers it needs
-  // an equivalent, or it anchors to the window and covers the tool rail.
   return (
-    <div
-      style={{
-        position: "relative",
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-        contain: "content",
-      }}
-    >
-      {viewer}
-      <AttachmentSidebar
-        visible={isAttachmentSidebarVisible}
-        thumbnailVisible={isThumbnailSidebarVisible}
-        bookmarkVisible={isBookmarkSidebarVisible}
-        portfolio={portfolio}
-      />
+    <div className="ask-agy-viewer-layout">
+      <div
+        className="ask-agy-viewer-main"
+        style={portfolio ? { contain: "content" } : undefined}
+      >
+        {viewer}
+        {portfolio && (
+          <AttachmentSidebar
+            visible={isAttachmentSidebarVisible}
+            thumbnailVisible={isThumbnailSidebarVisible}
+            bookmarkVisible={isBookmarkSidebarVisible}
+            portfolio={portfolio}
+          />
+        )}
+      </div>
+      <AskAgyPanel fileName={activeFile?.name} />
     </div>
   );
 };
