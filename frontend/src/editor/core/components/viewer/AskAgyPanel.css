@@ -215,6 +215,7 @@
 }
 
 .ask-agy-popup--docked .ask-agy-messages {
+  flex: 1 1 auto;
   background-color: var(--c-bg-raised);
 }
 
@@ -382,7 +383,8 @@
 }
 
 .ask-agy-messages {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding: 12px 14px;
   display: flex;

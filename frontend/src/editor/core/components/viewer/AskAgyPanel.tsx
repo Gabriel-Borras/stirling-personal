@@ -386,6 +386,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
     getDefaultPopupRect(),
   );
   const [isExpanded, setIsExpanded] = useState(false);
+  const [hasManualHeight, setHasManualHeight] = useState(false);
   const [isDocked, setIsDocked] = useState(initialPrefsRef.current.isDocked);
   const [dockedWidth, setDockedWidth] = useState(
     initialPrefsRef.current.dockedWidth,
@@ -426,6 +427,8 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
       setErrorMessage(null);
       setDraft("");
       setShowFollowUp(false);
+      setIsExpanded(false);
+      setHasManualHeight(false);
       setPopupRect((prev) => clampPopupRect(prev));
       setStage("response");
       if (isAgyAvailableRef.current) {
@@ -631,7 +634,9 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
     const startY = e.clientY;
     const startedDocked = isDocked;
     let currentlyDocked = startedDocked;
-    let origin = popupRect;
+    const actualHeight =
+      popupRef.current?.getBoundingClientRect().height ?? popupRect.height;
+    let origin = { ...popupRect, height: actualHeight };
     let willDock = false;
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -664,7 +669,10 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
         x: origin.x + dx,
         y: origin.y + dy,
       });
-      setPopupRect(nextRect);
+      setPopupRect((prev) => ({
+        ...nextRect,
+        height: hasManualHeight ? nextRect.height : prev.height,
+      }));
 
       const nearRightEdge =
         moveEvent.clientX >= window.innerWidth - DOCK_SNAP_THRESHOLD ||
@@ -731,8 +739,13 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
 
       const startX = e.clientX;
       const startY = e.clientY;
-      const origin = popupRect;
+      const actualHeight =
+        popupRef.current?.getBoundingClientRect().height ?? popupRect.height;
+      const origin = { ...popupRect, height: actualHeight };
       setIsExpanded(false);
+      if (dir.includes("n") || dir.includes("s")) {
+        setHasManualHeight(true);
+      }
 
       const onMove = (moveEvent: PointerEvent) => {
         const dx = moveEvent.clientX - startX;
@@ -772,6 +785,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
   const handleToggleExpand = () => {
     if (isExpanded) {
       setIsExpanded(false);
+      setHasManualHeight(false);
       if (prevRectBeforeExpandRef.current) {
         setPopupRect(clampPopupRect(prevRectBeforeExpandRef.current));
       } else {
@@ -784,6 +798,7 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
     const width = Math.min(760, window.innerWidth - 48);
     const height = Math.min(700, window.innerHeight - 96);
     setIsExpanded(true);
+    setHasManualHeight(true);
     setPopupRect(
       clampPopupRect({
         x: Math.round((window.innerWidth - width) / 2),
@@ -1229,7 +1244,9 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
               left: popupRect.x,
               top: popupRect.y,
               width: popupRect.width,
-              height: popupRect.height,
+              ...(hasManualHeight
+                ? { height: popupRect.height }
+                : { height: "auto", maxHeight: popupRect.height }),
             }
       }
     >
