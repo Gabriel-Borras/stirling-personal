@@ -2,6 +2,20 @@
 
 This file provides guidance to AI Agents when working with code in this repository.
 
+## Fork Workflow: Internal Projects & Open-Source Policy
+
+This repository is a public open-source fork intended to be cloned and used out-of-the-box by anyone.
+
+1. **`main` is always public, stable, and self-contained.** Never commit half-finished features, machine-specific paths, secrets, or personal environment assumptions to `main`.
+2. **Every major feature is an internal project on its own branch (`proj/<name>`).** Keep WIP projects local (or off `main`, e.g., `proj/ask-agy`) until complete. Optional local integration branch `local/daily` may combine WIP branches for personal daily use, but must never be pushed to `origin/main`.
+3. **Audit gate before merging any `proj/*` into `main`:**
+   - Feature is complete and usable end-to-end (no dead UI or broken flows).
+   - **Open-source portability:** no hardcoded user/OS paths, no secrets/tokens, graceful fallback when optional local tools are absent.
+   - Quality checks pass (`npx vite build` + relevant `task <area>:check` / tests).
+   - Setup/usage instructions updated if new prerequisites were introduced.
+4. **Active internal projects (current status):**
+   - `proj/ask-agy` — WIP (local only, do not merge to `main` yet).
+
 ## Taskfile (Recommended)
 
 This project uses [Task](https://taskfile.dev/) as a unified command runner. All build, dev, test, lint, and docker commands can be run from the repo root via `task <command>`. Run `task --list` to see all available commands.
@@ -167,7 +181,7 @@ The project structure is defined in `engine/pyproject.toml`. Any new dependencie
 - **Frontend dev server**: `task frontend:dev` — requires backend on localhost:8080
 - **Tech Stack**: Vite + React + TypeScript + Mantine UI + TailwindCSS
 - **Proxy Configuration**: Vite proxies `/api/*` calls to backend (localhost:8080)
-- **Build Process**: DO NOT run build scripts manually - builds are handled by CI/CD pipelines
+- **Build Process**: After ANY change under `frontend/`, rebuild `frontend/dist` (`cd frontend && npx vite build`, or `task frontend:build`) so `Stirling-PDF.lnk` / `scripts/windows/launch-stirling.ps1` stays up to date
 - **Package Installation**: `task frontend:install`
 - **Deployment Options**:
   - **Desktop App**: `task desktop:build`
