@@ -8,6 +8,9 @@ import {
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { Icon } from "@editor/ui/Icon";
 import { useViewer } from "@editor/contexts/ViewerContext";
 import {
@@ -62,6 +65,12 @@ const DEFAULT_AUTO_PROMPTS = new Set([
   "Explícame este fragmento",
   "Explícame esta diapositiva",
 ]);
+
+function normalizeLatexDelimiters(markdown: string): string {
+  return markdown
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, expr: string) => `$$${expr}$$`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_match, expr: string) => `$${expr}$`);
+}
 
 interface AskAgyPrefs {
   isDocked: boolean;
@@ -1423,8 +1432,11 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
               <div className="ask-agy-note-body">
                 {msg.content ? (
                   <div className="ask-agy-markdown">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {msg.content}
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm, remarkMath]}
+                      rehypePlugins={[rehypeKatex]}
+                    >
+                      {normalizeLatexDelimiters(msg.content)}
                     </ReactMarkdown>
                   </div>
                 ) : (

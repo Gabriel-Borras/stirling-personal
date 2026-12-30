@@ -483,6 +483,17 @@
   text-align: left;
 }
 
+.ask-agy-markdown .katex {
+  font-size: 1.02em;
+}
+
+.ask-agy-markdown .katex-display {
+  margin: 6px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+
 .ask-agy-quote-banner {
   display: flex;
   align-items: flex-start;
