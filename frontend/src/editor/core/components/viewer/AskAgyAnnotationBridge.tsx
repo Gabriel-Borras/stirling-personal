@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useAnnotation } from "@embedpdf/plugin-annotation/react";
 import { useRenderCapability } from "@embedpdf/plugin-render/react";
 import { PdfAnnotationSubtype, uuidV4 } from "@embedpdf/models";
 import { useActiveDocumentId } from "@editor/components/viewer/useActiveDocumentId";
 import { useNavigationActions } from "@editor/contexts/NavigationContext";
+import { useViewer } from "@editor/contexts/ViewerContext";
 import {
   deleteAskAgyNote,
   hydrateAskAgyNoteFromPdf,
@@ -45,6 +46,10 @@ export function AskAgyAnnotationBridge() {
   const { state, provides } = useAnnotation(documentId ?? "");
   const { provides: renderProvides } = useRenderCapability();
   const { actions: navActions } = useNavigationActions();
+  const { applyChanges } = useViewer();
+  const applyChangesRef = useRef(applyChanges);
+  applyChangesRef.current = applyChanges;
+  const autoSaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setActiveAskAgyDocumentId(documentId ?? null);
@@ -140,6 +145,17 @@ export function AskAgyAnnotationBridge() {
   useEffect(() => {
     if (!documentId || !provides) return;
 
+    const scheduleAutoSave = () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+      // Wait briefly so EmbedPDF commits the annotation into PDFium before saveAsCopy runs.
+      autoSaveTimerRef.current = window.setTimeout(() => {
+        autoSaveTimerRef.current = null;
+        void applyChangesRef.current?.();
+      }, 300);
+    };
+
     const handleCommand = (cmd: AskAgyBridgeCommand) => {
       if (cmd.type === "delete") {
         for (const annId of cmd.note.annotationIds) {
@@ -148,6 +164,7 @@ export function AskAgyAnnotationBridge() {
           provides.deleteAnnotation(targetPage, annId);
         }
         navActions?.setHasUnsavedChanges(true);
+        scheduleAutoSave();
         return;
       }
 
@@ -165,6 +182,7 @@ export function AskAgyAnnotationBridge() {
           });
         }
         navActions?.setHasUnsavedChanges(true);
+        scheduleAutoSave();
         return;
       }
 
@@ -216,10 +234,18 @@ export function AskAgyAnnotationBridge() {
           annotationPages,
         );
         navActions?.setHasUnsavedChanges(true);
+        scheduleAutoSave();
       }
     };
 
-    return subscribeAskAgyBridge(documentId, handleCommand);
+    const unsubscribe = subscribeAskAgyBridge(documentId, handleCommand);
+    return () => {
+      unsubscribe();
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [documentId, provides, navActions]);
 
   return null;

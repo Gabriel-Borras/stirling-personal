@@ -349,7 +349,8 @@ function drawTetherCanvas(
 
 export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
   useAskAgyStoreVersion();
-  const { activeFileId, scrollActions } = useViewer();
+  const { scrollActions } = useViewer();
+  const activeDocId = getActiveAskAgyDocumentId();
   const isAgyAvailable = useAskAgyAvailability();
   const isAgyAvailableRef = useRef(isAgyAvailable);
   isAgyAvailableRef.current = isAgyAvailable;
@@ -592,17 +593,18 @@ export function AskAgyPanel({ fileName }: AskAgyPanelProps) {
     }
   }, [isDocked, dockedWidth, noteColor]);
 
-  // Reset open thread when switching PDF tabs so another document's chat does not linger.
-  const prevFileIdRef = useRef(activeFileId);
+  // Reset open thread when switching PDF tabs (in-place auto-save keeps the same activeDocId).
+  const prevDocIdRef = useRef(activeDocId);
   useEffect(() => {
-    if (prevFileIdRef.current !== activeFileId) {
-      prevFileIdRef.current = activeFileId;
+    if (prevDocIdRef.current !== activeDocId) {
+      prevDocIdRef.current = activeDocId;
       clearTimers();
       setActiveNoteId(null);
+      setShowFollowUp(false);
       setMessages([]);
       setStage("closed");
     }
-  }, [activeFileId, clearTimers]);
+  }, [activeDocId, clearTimers]);
 
   useEffect(() => {
     const activeDockWidth =
