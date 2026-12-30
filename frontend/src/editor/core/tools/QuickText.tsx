@@ -272,6 +272,14 @@ const QuickText = (_props: BaseToolProps) => {
         event.preventDefault();
         store.redo();
       } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === "d" &&
+        store.getSnapshot().activeBoxId
+      ) {
+        event.preventDefault();
+        const id = store.getSnapshot().activeBoxId;
+        if (id) store.duplicateBox(id);
+      } else if (
         event.key === "Delete" &&
         store.getSnapshot().activeBoxId &&
         el?.tagName !== "BUTTON" &&

@@ -4,7 +4,9 @@ import { ReplaceImageCommand } from "@editor/tools/pdfTextEditor/commands/Replac
 import type { DecodedImage } from "@editor/utils/pdfiumBitmapUtils";
 import { DeleteObjectCommand } from "@editor/tools/pdfTextEditor/commands/DeleteObjectCommand";
 import { DeleteShapeCommand } from "@editor/tools/pdfTextEditor/commands/DeleteShapeCommand";
+import { DuplicateImageCommand } from "@editor/tools/pdfTextEditor/commands/DuplicateImageCommand";
 import { DuplicateRunCommand } from "@editor/tools/pdfTextEditor/commands/DuplicateRunCommand";
+import { DuplicateShapeCommand } from "@editor/tools/pdfTextEditor/commands/DuplicateShapeCommand";
 import { unsafeRtlEditMessage } from "@editor/tools/pdfTextEditor/commands/readOnlyText";
 import { SetColourCommand } from "@editor/tools/pdfTextEditor/commands/SetColourCommand";
 import { SetTextOutlineCommand } from "@editor/tools/pdfTextEditor/commands/SetTextOutlineCommand";
@@ -837,23 +839,63 @@ export function useSelectionActions(store: EditorStore) {
     [store, replaceImageById],
   );
 
-  const duplicateFirstSelected = useCallback(() => {
+  const duplicateSelection = useCallback(() => {
     const sel = store.selection.value;
-    if (sel.runIds.length === 0) return;
+    if (
+      sel.runIds.length === 0 &&
+      sel.imageIds.length === 0 &&
+      sel.shapeIds.length === 0
+    ) {
+      return;
+    }
     const doc = store.document;
     if (!doc) return;
-    const targetId = sel.runIds[0];
+    const runCmds: DuplicateRunCommand[] = [];
+    const imageCmds: DuplicateImageCommand[] = [];
+    const shapeCmds: DuplicateShapeCommand[] = [];
     for (const page of doc.loadedPages()) {
       for (const r of page.runs) {
-        if (r.id !== targetId) continue;
-        const cmd = new DuplicateRunCommand({
-          pageIndex: r.pageIndex,
-          runId: targetId,
-        });
-        store.dispatch(cmd);
-        if (cmd.insertedRunId) store.selection.selectOne(cmd.insertedRunId);
-        return;
+        if (sel.runIds.includes(r.id)) {
+          runCmds.push(
+            new DuplicateRunCommand({ pageIndex: r.pageIndex, runId: r.id }),
+          );
+        }
       }
+      for (const img of page.images) {
+        if (sel.imageIds.includes(img.id)) {
+          imageCmds.push(
+            new DuplicateImageCommand({
+              pageIndex: img.pageIndex,
+              imageId: img.id,
+            }),
+          );
+        }
+      }
+      for (const shape of page.shapes) {
+        if (sel.shapeIds.includes(shape.id)) {
+          shapeCmds.push(
+            new DuplicateShapeCommand({
+              pageIndex: shape.pageIndex,
+              shapeId: shape.id,
+            }),
+          );
+        }
+      }
+    }
+    const cmds = [...runCmds, ...imageCmds, ...shapeCmds];
+    if (cmds.length === 0) return;
+    store.dispatch(cmds.length === 1 ? cmds[0] : new CompositeCommand(cmds));
+    const nextRuns = runCmds
+      .map((c) => c.insertedRunId)
+      .filter((id): id is string => id !== null);
+    const nextImages = imageCmds
+      .map((c) => c.insertedImageId)
+      .filter((id): id is string => id !== null);
+    const nextShapes = shapeCmds
+      .map((c) => c.insertedShapeId)
+      .filter((id): id is string => id !== null);
+    if (nextRuns.length + nextImages.length + nextShapes.length > 0) {
+      store.selection.selectMany(nextRuns, false, nextImages, nextShapes);
     }
   }, [store]);
 
@@ -869,6 +911,6 @@ export function useSelectionActions(store: EditorStore) {
     deleteSelection,
     replaceSelectedImage,
     replaceImageById,
-    duplicateFirstSelected,
+    duplicateSelection,
   };
 }

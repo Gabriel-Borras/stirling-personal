@@ -342,6 +342,9 @@ const FormFill = (_props: BaseToolProps) => {
     setSaveError(null);
   }, [mode, discardValues, discardDesign]);
 
+  const flattenChangedRef = useRef(flattenChanged);
+  flattenChangedRef.current = flattenChanged;
+
   useEffect(() => {
     if (!isActive) return;
     registerNavigationWarningHandlers({
@@ -352,6 +355,7 @@ const FormFill = (_props: BaseToolProps) => {
       onDiscardAndContinue: async () => {
         discardCurrentDraft();
       },
+      requiresConfirmation: () => flattenChangedRef.current,
     });
     return () => unregisterNavigationWarningHandlers();
   }, [
@@ -365,13 +369,20 @@ const FormFill = (_props: BaseToolProps) => {
   const [pendingMode, setPendingMode] = useState<FormMode | null>(null);
   const requestMode = useCallback(
     (next: FormMode) => {
-      if (next === mode || saving || formState.loading) return;
+      if (next === mode || saving || savingRef.current || formState.loading)
+        return;
       const crossesSurface = (mode === "fill") !== (next === "fill");
       if (
         crossesSurface &&
         (formState.isDirty || flatten || hasUncommittedChanges)
       ) {
-        setPendingMode(next);
+        if (flatten) {
+          setPendingMode(next);
+          return;
+        }
+        void handleSave().then((saved) => {
+          if (saved) setMode(next);
+        });
         return;
       }
       setSaveError(null);
@@ -384,6 +395,7 @@ const FormFill = (_props: BaseToolProps) => {
       formState.isDirty,
       flatten,
       hasUncommittedChanges,
+      handleSave,
       setMode,
     ],
   );
@@ -402,8 +414,6 @@ const FormFill = (_props: BaseToolProps) => {
   }, [handleSave, pendingMode, setMode]);
 
   // Keyboard shortcut: Ctrl+S to save
-  const flattenChangedRef = useRef(flattenChanged);
-  flattenChangedRef.current = flattenChanged;
   useEffect(() => {
     if (!isActive) return;
     const handleKeyDown = (e: KeyboardEvent) => {

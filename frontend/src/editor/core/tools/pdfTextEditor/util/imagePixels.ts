@@ -7,6 +7,7 @@ export interface ImagePixels {
   rgba: Uint8Array;
   width: number;
   height: number;
+  isRaw?: boolean;
 }
 
 interface ImageBitmapModule {
@@ -33,6 +34,7 @@ export function readImageObjectPixels(
   doc: EditorDocument,
   pageIndex: number,
   objPtr: number,
+  opts?: { preferRaw?: boolean },
 ): ImagePixels | null {
   if (!objPtr) return null;
   const m = doc.module;
@@ -43,11 +45,24 @@ export function readImageObjectPixels(
   page.flushGenerate(m);
 
   let bitmap = 0;
+  let isRaw = false;
   try {
-    bitmap =
-      mod.FPDFImageObj_GetRenderedBitmap?.(doc.docPtr, page.pagePtr, objPtr) ??
-      0;
-    if (!bitmap) bitmap = mod.FPDFImageObj_GetBitmap?.(objPtr) ?? 0;
+    if (opts?.preferRaw) {
+      bitmap = mod.FPDFImageObj_GetBitmap?.(objPtr) ?? 0;
+      if (bitmap) isRaw = true;
+    }
+    if (!bitmap) {
+      bitmap =
+        mod.FPDFImageObj_GetRenderedBitmap?.(
+          doc.docPtr,
+          page.pagePtr,
+          objPtr,
+        ) ?? 0;
+    }
+    if (!bitmap) {
+      bitmap = mod.FPDFImageObj_GetBitmap?.(objPtr) ?? 0;
+      if (bitmap) isRaw = true;
+    }
     if (!bitmap) return null;
 
     const width = mod.FPDFBitmap_GetWidth?.(bitmap) ?? 0;
@@ -81,7 +96,7 @@ export function readImageObjectPixels(
         dst += 4;
       }
     }
-    return { rgba, width, height };
+    return { rgba, width, height, isRaw };
   } catch {
     return null;
   } finally {

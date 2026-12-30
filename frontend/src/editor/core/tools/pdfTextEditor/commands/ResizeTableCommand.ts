@@ -5,9 +5,15 @@ import type { EditorDocument } from "@editor/tools/pdfTextEditor/model/EditorDoc
 import type { Page } from "@editor/tools/pdfTextEditor/model/Page";
 import type { TableModel } from "@editor/tools/pdfTextEditor/model/TableModel";
 import {
+  equalizeColumnEdges,
+  equalizeRowEdges,
   moveColumnEdge,
   moveRowEdge,
   resizeColumnTrack,
+  resizeColumnWidth,
+  resizeFirstColumnLeft,
+  resizeFirstRowTop,
+  resizeRowHeight,
   resizeRowTrack,
   scaleColumnEdges,
   scaleRowEdges,
@@ -36,7 +42,13 @@ export type TableResize =
   // "col-size"/"row-size" resize the single track before the edge, sliding the
   // rest along, so the table grows or shrinks by what that track gained.
   | { kind: "col-size"; index: number; x: number }
-  | { kind: "row-size"; index: number; y: number };
+  | { kind: "row-size"; index: number; y: number }
+  | { kind: "col-start"; x: number }
+  | { kind: "col-width"; index: number; width: number }
+  | { kind: "col-equalize" }
+  | { kind: "row-start"; y: number }
+  | { kind: "row-height"; index: number; height: number }
+  | { kind: "row-equalize" };
 
 // Geometric edit of a session table. Undo restores the exact edge arrays
 // captured at apply, so a resize is one history step no matter how far the
@@ -205,6 +217,44 @@ export class ResizeTableCommand implements Command {
             this.edit.index,
             this.edit.y,
           ),
+        };
+      case "col-start":
+        return {
+          colEdges: resizeFirstColumnLeft(model.colEdges, this.edit.x),
+          rowEdges: [...model.rowEdges],
+        };
+      case "col-width":
+        return {
+          colEdges: resizeColumnWidth(
+            model.colEdges,
+            this.edit.index,
+            this.edit.width,
+          ),
+          rowEdges: [...model.rowEdges],
+        };
+      case "col-equalize":
+        return {
+          colEdges: equalizeColumnEdges(model.colEdges),
+          rowEdges: [...model.rowEdges],
+        };
+      case "row-start":
+        return {
+          colEdges: [...model.colEdges],
+          rowEdges: resizeFirstRowTop(model.rowEdges, this.edit.y),
+        };
+      case "row-height":
+        return {
+          colEdges: [...model.colEdges],
+          rowEdges: resizeRowHeight(
+            model.rowEdges,
+            this.edit.index,
+            this.edit.height,
+          ),
+        };
+      case "row-equalize":
+        return {
+          colEdges: [...model.colEdges],
+          rowEdges: equalizeRowEdges(model.rowEdges),
         };
       case "move": {
         const { dx, dy } = this.edit;

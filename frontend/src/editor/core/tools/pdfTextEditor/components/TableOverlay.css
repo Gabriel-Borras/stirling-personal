@@ -58,3 +58,135 @@
     transition: none;
   }
 }
+
+.pdf-editor-table-col-popover {
+  position: absolute;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 210px;
+  padding: 8px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  color: var(--c-text);
+  font-size: 11px;
+  pointer-events: auto;
+  z-index: 35;
+}
+
+.pdf-editor-table-col-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.pdf-editor-table-col-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pdf-editor-table-col-label {
+  min-width: 24px;
+  color: var(--c-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-editor-table-col-stepper {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pdf-editor-table-col-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--c-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+.pdf-editor-table-col-btn:hover:not(:disabled) {
+  background: var(--c-hover);
+}
+
+.pdf-editor-table-col-btn:disabled {
+  color: var(--c-text-muted);
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pdf-editor-table-col-input {
+  width: 54px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--c-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-text);
+  font-size: 11px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-editor-table-col-input:focus {
+  outline: 1px solid var(--c-accent-fg);
+  border-color: var(--c-accent-fg);
+}
+
+.pdf-editor-table-col-unit {
+  color: var(--c-text-muted);
+  font-size: 10px;
+}
+
+.pdf-editor-table-col-equalize {
+  padding: 2px 6px;
+  border: 1px solid var(--c-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-text);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.pdf-editor-table-col-equalize:hover {
+  background: var(--c-hover);
+}
+
+.pdf-editor-table-drag-badge {
+  position: absolute;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  color: var(--c-text);
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+.pdf-editor-table-drag-badge-col {
+  bottom: calc(100% + 4px);
+  left: 50%;
+}
+
+.pdf-editor-table-drag-badge-row {
+  top: 50%;
+  right: calc(100% + 4px);
+}

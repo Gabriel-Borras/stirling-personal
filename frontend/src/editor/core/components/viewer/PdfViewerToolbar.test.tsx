@@ -192,4 +192,54 @@ describe("PdfViewerToolbar fit controls", () => {
     expect(viewer.value.scrollActions.scrollToPage).toHaveBeenCalledTimes(1);
     expect(viewer.value.scrollActions.scrollToPage).toHaveBeenCalledWith(5);
   });
+
+  it("stays empty when cleared and accepts the exact typed page number", async () => {
+    viewer.scroll.currentPage = 15;
+    viewer.scroll.totalPages = 76;
+    const user = userEvent.setup();
+    renderToolbar();
+    const input = screen.getByRole("textbox");
+
+    await user.clear(input);
+    expect(input).toHaveValue("");
+
+    await user.type(input, "25");
+    expect(input).toHaveValue("25");
+
+    await user.keyboard("{Enter}");
+    expect(viewer.value.scrollActions.scrollToPage).toHaveBeenCalledTimes(1);
+    expect(viewer.value.scrollActions.scrollToPage).toHaveBeenCalledWith(25);
+  });
+
+  it("navigates to page 1 when Enter is pressed on an empty input", async () => {
+    viewer.scroll.currentPage = 15;
+    viewer.scroll.totalPages = 76;
+    const user = userEvent.setup();
+    renderToolbar();
+    const input = screen.getByRole("textbox");
+
+    await user.clear(input);
+    expect(input).toHaveValue("");
+
+    await user.keyboard("{Enter}");
+    await user.tab();
+    expect(viewer.value.scrollActions.scrollToPage).toHaveBeenCalledTimes(1);
+    expect(viewer.value.scrollActions.scrollToPage).toHaveBeenCalledWith(1);
+    expect(input).toHaveValue("1");
+  });
+
+  it("restores the current page on blur when left empty", async () => {
+    viewer.scroll.currentPage = 15;
+    viewer.scroll.totalPages = 76;
+    const user = userEvent.setup();
+    renderToolbar();
+    const input = screen.getByRole("textbox");
+
+    await user.clear(input);
+    expect(input).toHaveValue("");
+
+    await user.tab();
+    expect(viewer.value.scrollActions.scrollToPage).not.toHaveBeenCalled();
+    expect(input).toHaveValue("15");
+  });
 });

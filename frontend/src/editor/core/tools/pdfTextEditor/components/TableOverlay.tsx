@@ -26,6 +26,7 @@ import {
   pageCanvas,
   sampleTableColors,
 } from "@editor/tools/pdfTextEditor/util/scanSampling";
+import { MIN_TRACK } from "@editor/tools/pdfTextEditor/util/tableGeometry";
 import "@editor/tools/pdfTextEditor/components/TableOverlay.css";
 
 // Edge handles live wholly OUTSIDE the grid, in a margin strip below it
@@ -47,6 +48,12 @@ const GRID_LINE =
 const HOVER_SLACK = 6;
 /** Gap between the table edge (or its handle strip) and the editing toolbar. */
 const TOOLBAR_GAP = 6;
+/** Step size in PDF points for toolbar column/row size buttons. */
+const TRACK_STEP_PT = 10;
+/** Max grab thickness along column/row dividers inside the grid, in CSS px. */
+const DIVIDER_GRAB = 8;
+/** Minimum adjacent track size (CSS px) to expose an inside-grid divider strip. */
+const DIVIDER_INSIDE_MIN_PX = 20;
 
 // The controls sit over page content, so they need to read as a floating
 // toolbar rather than as loose buttons tangled in the text behind them.
@@ -423,7 +430,9 @@ function EditableTable({
   const { t } = useTranslation();
   const box = rectToCss(table.bounds, transform, scale, page.height);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const dragRef = useRef<DragState | null>(null);
   const origin = useRef<{ x: number; y: number } | null>(null);
+  const [sizeEditor, setSizeEditor] = useState<"col" | "row" | null>(null);
 
   // Client-space pointer delta -> raw-PDF delta. invert() is affine, so the
   // translation cancels and the handler needs no container origin.
@@ -456,17 +465,25 @@ function EditableTable({
     const delta = toPdfDelta(d.dx, d.dy);
     let edit: TableResize;
     if (d.kind === "col") {
-      const x = table.colEdges[d.index] + delta.x;
-      // Alt trades width with the neighbour at a fixed table size; the plain
-      // drag resizes just this column and the table grows or shrinks with it.
-      edit = d.alt
-        ? { kind: "col-edge", index: d.index, x }
-        : { kind: "col-size", index: d.index, x };
+      if (d.index === 0) {
+        edit = { kind: "col-start", x: table.colEdges[0] + delta.x };
+      } else {
+        const x = table.colEdges[d.index] + delta.x;
+        // Alt trades width with the neighbour at a fixed table size; the plain
+        // drag resizes just this column and the table grows or shrinks with it.
+        edit = d.alt
+          ? { kind: "col-edge", index: d.index, x }
+          : { kind: "col-size", index: d.index, x };
+      }
     } else if (d.kind === "row") {
-      const y = table.rowEdges[d.index] + delta.y;
-      edit = d.alt
-        ? { kind: "row-edge", index: d.index, y }
-        : { kind: "row-size", index: d.index, y };
+      if (d.index === 0) {
+        edit = { kind: "row-start", y: table.rowEdges[0] + delta.y };
+      } else {
+        const y = table.rowEdges[d.index] + delta.y;
+        edit = d.alt
+          ? { kind: "row-edge", index: d.index, y }
+          : { kind: "row-size", index: d.index, y };
+      }
     } else if (d.kind === "move") {
       edit = { kind: "move", dx: delta.x, dy: delta.y };
     } else {
@@ -483,25 +500,82 @@ function EditableTable({
     active: drag?.kind === kind && drag.index === index,
     onStart: (x: number, y: number, alt: boolean) => {
       origin.current = { x, y };
-      setDrag({ kind, index, dx: 0, dy: 0, alt });
+      const next: DragState = { kind, index, dx: 0, dy: 0, alt };
+      dragRef.current = next;
+      setDrag(next);
     },
     onMove: (x: number, y: number) => {
       const start = origin.current;
       if (!start) return;
-      setDrag((prev) => ({
+      const next: DragState = {
         kind,
         index,
         dx: x - start.x,
         dy: y - start.y,
-        alt: prev?.alt ?? false,
-      }));
+        alt: dragRef.current?.alt ?? false,
+      };
+      dragRef.current = next;
+      setDrag(next);
     },
     onEnd: () => {
-      if (drag && (drag.dx !== 0 || drag.dy !== 0)) commitDrag(drag);
+      const latest = dragRef.current;
+      dragRef.current = null;
       origin.current = null;
       setDrag(null);
+      if (latest && (latest.dx !== 0 || latest.dy !== 0)) commitDrag(latest);
     },
   });
+
+  const trackDragPreview = (
+    kind: "col" | "row",
+    index: number,
+    deltaCss: number,
+    alt: boolean,
+  ) => {
+    const sign = kind === "col" ? 1 : -1;
+    const v = (kind === "col" ? table.colEdges : table.rowEdges).map(
+      (edge) => edge * sign,
+    );
+    const raw =
+      (kind === "col" ? toPdfDelta(deltaCss, 0).x : toPdfDelta(0, deltaCss).y) *
+      sign;
+    let clamped = raw;
+    if (index === 0) {
+      clamped = Math.min(raw, v[1] - v[0] - MIN_TRACK);
+    } else if (alt && index < v.length - 1) {
+      const minDelta = v[index - 1] + MIN_TRACK - v[index];
+      const maxDelta = v[index + 1] - MIN_TRACK - v[index];
+      clamped = Math.min(Math.max(raw, minDelta), maxDelta);
+    } else {
+      const minDelta = v[index - 1] + MIN_TRACK - v[index];
+      clamped = Math.max(raw, minDelta);
+    }
+    const offset = raw === 0 ? 0 : deltaCss * (clamped / raw);
+    const sizePt =
+      index === 0 ? v[1] - (v[0] + clamped) : v[index] + clamped - v[index - 1];
+    return { offset, badge: `${Math.round(sizePt)} pt` };
+  };
+
+  const setTrackSize = (kind: "col" | "row", index: number, size: number) => {
+    mutate(
+      new ResizeTableCommand({
+        tableId: table.id,
+        edit:
+          kind === "col"
+            ? { kind: "col-width", index, width: size }
+            : { kind: "row-height", index, height: size },
+      }),
+    );
+  };
+
+  const equalizeTracks = (kind: "col" | "row") => {
+    mutate(
+      new ResizeTableCommand({
+        tableId: table.id,
+        edit: { kind: kind === "col" ? "col-equalize" : "row-equalize" },
+      }),
+    );
+  };
 
   const modify = (op: "add-row" | "delete-row" | "add-col" | "delete-col") => {
     const index =
@@ -539,6 +613,34 @@ function EditableTable({
     blockers,
     page.height * scale,
   );
+
+  useEffect(() => {
+    if (!sizeEditor) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (toolbarRef.current?.contains(e.target as Node)) return;
+      setSizeEditor(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSizeEditor(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sizeEditor]);
+
+  const minScaleW = Math.max(10, MIN_TRACK * table.cols * scale);
+  const minScaleH = Math.max(10, MIN_TRACK * table.rows * scale);
+  const scalePreviewW =
+    drag?.kind === "scale"
+      ? Math.max(minScaleW, box.width + drag.dx)
+      : box.width;
+  const scalePreviewH =
+    drag?.kind === "scale"
+      ? Math.max(minScaleH, box.height + drag.dy)
+      : box.height;
 
   return (
     <>
@@ -630,58 +732,123 @@ function EditableTable({
           );
         })}
 
-        {Array.from({ length: table.cols }, (_, i) => i + 1).map((i) => {
-          const fx = (table.colEdges[i] - table.bounds.x) / table.bounds.width;
-          const d = dragProps("col", i);
-          return (
-            <DragArea
-              key={`ch${i}`}
-              testid={`pdf-editor-table-col-handle-${table.id}-${i}`}
-              label={t(
-                "pdfTextEditor.table.resizeColumn",
-                "Drag to resize this column (Alt: share with the next)",
-              )}
-              cursor="col-resize"
-              orientation="vertical"
-              offset={d.active && drag ? drag.dx : 0}
-              guide={box.height}
-              style={{
-                left: fx * box.width - GRAB / 2,
-                top: box.height,
-                width: GRAB,
-                height: MARGIN,
-              }}
-              {...d}
-            />
-          );
-        })}
+        {table.bounds.width > 0 &&
+          Array.from({ length: table.cols + 1 }, (_, i) => i).map((i) => {
+            const fx =
+              (table.colEdges[i] - table.bounds.x) / table.bounds.width;
+            const leftPx =
+              i > 0
+                ? ((table.colEdges[i] - table.colEdges[i - 1]) /
+                    table.bounds.width) *
+                  box.width
+                : Infinity;
+            const rightPx =
+              i < table.cols
+                ? ((table.colEdges[i + 1] - table.colEdges[i]) /
+                    table.bounds.width) *
+                  box.width
+                : Infinity;
+            const minColPx = Math.min(leftPx, rightPx);
+            const spanInside = minColPx >= DIVIDER_INSIDE_MIN_PX;
+            const grabW = spanInside
+              ? Math.max(4, Math.min(DIVIDER_GRAB, Math.floor(minColPx / 2)))
+              : Math.max(6, Math.min(GRAB, Math.floor(minColPx)));
+            const d = dragProps("col", i);
+            const preview =
+              d.active && drag
+                ? trackDragPreview("col", i, drag.dx, drag.alt)
+                : { offset: 0, badge: null };
+            return (
+              <DragArea
+                key={`ch${i}`}
+                testid={`pdf-editor-table-col-handle-${table.id}-${i}`}
+                label={
+                  i === 0
+                    ? t(
+                        "pdfTextEditor.table.resizeFirstColumn",
+                        "Drag to resize first column",
+                      )
+                    : t(
+                        "pdfTextEditor.table.resizeColumn",
+                        "Drag to resize this column (Alt: share with the next)",
+                      )
+                }
+                cursor="col-resize"
+                orientation="vertical"
+                fullGuide={spanInside}
+                offset={preview.offset}
+                badge={preview.badge}
+                guide={box.height}
+                grabSize={grabW}
+                style={{
+                  left: fx * box.width - grabW / 2,
+                  top: spanInside ? 0 : box.height,
+                  width: grabW,
+                  height: spanInside ? box.height + MARGIN : MARGIN,
+                }}
+                {...d}
+              />
+            );
+          })}
 
-        {Array.from({ length: table.rows }, (_, i) => i + 1).map((i) => {
-          const fy =
-            (table.rowEdges[0] - table.rowEdges[i]) / table.bounds.height;
-          const d = dragProps("row", i);
-          return (
-            <DragArea
-              key={`rh${i}`}
-              testid={`pdf-editor-table-row-handle-${table.id}-${i}`}
-              label={t(
-                "pdfTextEditor.table.resizeRow",
-                "Drag to resize this row (Alt: share with the next)",
-              )}
-              cursor="row-resize"
-              orientation="horizontal"
-              offset={d.active && drag ? drag.dy : 0}
-              guide={box.width}
-              style={{
-                top: fy * box.height - GRAB / 2,
-                left: -MARGIN,
-                width: MARGIN,
-                height: GRAB,
-              }}
-              {...d}
-            />
-          );
-        })}
+        {table.bounds.height > 0 &&
+          Array.from({ length: table.rows + 1 }, (_, i) => i).map((i) => {
+            const fy =
+              (table.rowEdges[0] - table.rowEdges[i]) / table.bounds.height;
+            const abovePx =
+              i > 0
+                ? ((table.rowEdges[i - 1] - table.rowEdges[i]) /
+                    table.bounds.height) *
+                  box.height
+                : Infinity;
+            const belowPx =
+              i < table.rows
+                ? ((table.rowEdges[i] - table.rowEdges[i + 1]) /
+                    table.bounds.height) *
+                  box.height
+                : Infinity;
+            const minRowPx = Math.min(abovePx, belowPx);
+            const spanInside = minRowPx >= DIVIDER_INSIDE_MIN_PX;
+            const grabH = spanInside
+              ? Math.max(4, Math.min(DIVIDER_GRAB, Math.floor(minRowPx / 2)))
+              : Math.max(6, Math.min(GRAB, Math.floor(minRowPx)));
+            const d = dragProps("row", i);
+            const preview =
+              d.active && drag
+                ? trackDragPreview("row", i, drag.dy, drag.alt)
+                : { offset: 0, badge: null };
+            return (
+              <DragArea
+                key={`rh${i}`}
+                testid={`pdf-editor-table-row-handle-${table.id}-${i}`}
+                label={
+                  i === 0
+                    ? t(
+                        "pdfTextEditor.table.resizeFirstRow",
+                        "Drag to resize first row",
+                      )
+                    : t(
+                        "pdfTextEditor.table.resizeRow",
+                        "Drag to resize this row (Alt: share with the next)",
+                      )
+                }
+                cursor="row-resize"
+                orientation="horizontal"
+                fullGuide={spanInside}
+                offset={preview.offset}
+                badge={preview.badge}
+                guide={box.width}
+                grabSize={grabH}
+                style={{
+                  top: fy * box.height - grabH / 2,
+                  left: -MARGIN,
+                  width: spanInside ? box.width + MARGIN : MARGIN,
+                  height: grabH,
+                }}
+                {...d}
+              />
+            );
+          })}
 
         {drag?.kind === "move" && (
           <div
@@ -708,8 +875,8 @@ function EditableTable({
           offset={0}
           guide={0}
           style={{
-            left: box.width + MARGIN + (drag?.kind === "scale" ? drag.dx : 0),
-            top: box.height + MARGIN + (drag?.kind === "scale" ? drag.dy : 0),
+            left: scalePreviewW + MARGIN,
+            top: scalePreviewH + MARGIN,
             width: 11,
             height: 11,
           }}
@@ -722,8 +889,8 @@ function EditableTable({
               position: "absolute",
               left: 0,
               top: 0,
-              width: Math.max(10, box.width + drag.dx),
-              height: Math.max(10, box.height + drag.dy),
+              width: scalePreviewW,
+              height: scalePreviewH,
               border: `1px dashed ${ACCENT}`,
               pointerEvents: "none",
             }}
@@ -735,6 +902,8 @@ function EditableTable({
         style={{ ...toolbarStyle, left: toolbarAt.left, top: toolbarAt.top }}
         data-testid={`pdf-editor-table-controls-${table.id}`}
         data-placement={toolbarAt.placement}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
       >
         <DragArea
           testid={`pdf-editor-table-move-handle-${table.id}`}
@@ -795,6 +964,22 @@ function EditableTable({
           disabled={table.cols < 2}
           onClick={() => modify("delete-col")}
         />
+        <TableControl
+          label={t("pdfTextEditor.table.columnSizesHint", "Edit column widths")}
+          testid={`pdf-editor-table-col-sizes-toggle-${table.id}`}
+          icon={<Icon name="sliders-horizontal" size={13} />}
+          text={t("pdfTextEditor.table.columnSizes", "Width")}
+          active={sizeEditor === "col"}
+          onClick={() => setSizeEditor((cur) => (cur === "col" ? null : "col"))}
+        />
+        <TableControl
+          label={t("pdfTextEditor.table.rowSizesHint", "Edit row heights")}
+          testid={`pdf-editor-table-row-sizes-toggle-${table.id}`}
+          icon={<Icon name="arrow-up-down" size={13} />}
+          text={t("pdfTextEditor.table.rowSizes", "Height")}
+          active={sizeEditor === "row"}
+          onClick={() => setSizeEditor((cur) => (cur === "row" ? null : "row"))}
+        />
         {table.adopted && (
           <TableControl
             label={t(
@@ -805,6 +990,16 @@ function EditableTable({
             icon={<Icon name="check" size={13} />}
             text={t("pdfTextEditor.table.done", "Done")}
             onClick={() => store.releaseTable(page.pageIndex, table.id)}
+          />
+        )}
+        {sizeEditor && (
+          <TrackSizePopover
+            key={sizeEditor}
+            kind={sizeEditor}
+            table={table}
+            placement={toolbarAt.placement}
+            onSetSize={(index, size) => setTrackSize(sizeEditor, index, size)}
+            onEqualize={() => equalizeTracks(sizeEditor)}
           />
         )}
       </div>
@@ -818,6 +1013,7 @@ function TableControl({
   icon,
   text,
   disabled,
+  active,
   onClick,
 }: {
   label: string;
@@ -825,6 +1021,7 @@ function TableControl({
   icon: React.ReactNode;
   text: string;
   disabled?: boolean;
+  active?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -832,6 +1029,7 @@ function TableControl({
       <button
         type="button"
         disabled={disabled}
+        aria-pressed={active}
         onClick={onClick}
         data-testid={testid}
         style={{
@@ -842,7 +1040,7 @@ function TableControl({
           fontSize: 11,
           lineHeight: "18px",
           color: disabled ? "var(--c-text-muted)" : "var(--c-text)",
-          background: "transparent",
+          background: active ? "var(--c-hover)" : "transparent",
           border: "none",
           borderRadius: 4,
           cursor: disabled ? "default" : "pointer",
@@ -852,6 +1050,179 @@ function TableControl({
         {text}
       </button>
     </Tooltip>
+  );
+}
+
+function TrackSizePopover({
+  kind,
+  table,
+  placement,
+  onSetSize,
+  onEqualize,
+}: {
+  kind: "col" | "row";
+  table: TableSnapshot;
+  placement: ToolbarPlacement;
+  onSetSize: (index: number, size: number) => void;
+  onEqualize: () => void;
+}) {
+  const { t } = useTranslation();
+  const isCol = kind === "col";
+  const count = isCol ? table.cols : table.rows;
+  const sizes = Array.from({ length: count }, (_, i) =>
+    isCol
+      ? table.colEdges[i + 1] - table.colEdges[i]
+      : table.rowEdges[i] - table.rowEdges[i + 1],
+  );
+  const [drafts, setDrafts] = useState<string[]>(() =>
+    sizes.map((s) => String(Math.round(s))),
+  );
+  const signature = `${kind}:${sizes.map((s) => Math.round(s * 10)).join(",")}`;
+
+  useEffect(() => {
+    setDrafts(sizes.map((s) => String(Math.round(s))));
+  }, [signature]);
+
+  const commitDraft = (index: number) => {
+    const parsed = Number(drafts[index]);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setDrafts((prev) => {
+        const next = [...prev];
+        next[index] = String(Math.round(sizes[index]));
+        return next;
+      });
+      return;
+    }
+    const clamped = Math.max(MIN_TRACK, parsed);
+    if (Math.abs(clamped - sizes[index]) >= 0.5) {
+      onSetSize(index, clamped);
+    } else {
+      setDrafts((prev) => {
+        const next = [...prev];
+        next[index] = String(Math.round(sizes[index]));
+        return next;
+      });
+    }
+  };
+
+  const posStyle: React.CSSProperties =
+    placement === "above"
+      ? { top: "calc(100% + 4px)" }
+      : { bottom: "calc(100% + 4px)" };
+
+  const prefix = isCol
+    ? t("pdfTextEditor.table.columnShort", "C")
+    : t("pdfTextEditor.table.rowShort", "R");
+  const title = isCol
+    ? t("pdfTextEditor.table.columnWidthsTitle", "Column widths (pt)")
+    : t("pdfTextEditor.table.rowHeightsTitle", "Row heights (pt)");
+  const decLabel = isCol
+    ? t("pdfTextEditor.table.decreaseColumnWidth", "Decrease column width")
+    : t("pdfTextEditor.table.decreaseRowHeight", "Decrease row height");
+  const incLabel = isCol
+    ? t("pdfTextEditor.table.increaseColumnWidth", "Increase column width")
+    : t("pdfTextEditor.table.increaseRowHeight", "Increase row height");
+  const eqLabel = isCol
+    ? t("pdfTextEditor.table.equalizeColumns", "Equalize")
+    : t("pdfTextEditor.table.equalizeRows", "Equalize");
+  const eqHint = isCol
+    ? t(
+        "pdfTextEditor.table.equalizeColumnsHint",
+        "Make all columns the same width",
+      )
+    : t(
+        "pdfTextEditor.table.equalizeRowsHint",
+        "Make all rows the same height",
+      );
+
+  return (
+    <div
+      className="pdf-editor-table-col-popover"
+      style={posStyle}
+      data-testid={`pdf-editor-table-${kind}-sizes-${table.id}`}
+    >
+      <div className="pdf-editor-table-col-popover-header">
+        <span>{title}</span>
+        {count > 1 && (
+          <Tooltip label={eqHint}>
+            <button
+              type="button"
+              className="pdf-editor-table-col-equalize"
+              data-testid={`pdf-editor-table-${kind}-equalize-${table.id}`}
+              onClick={onEqualize}
+            >
+              {eqLabel}
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      {sizes.map((s, i) => (
+        <div key={i} className="pdf-editor-table-col-row">
+          <span className="pdf-editor-table-col-label">
+            {prefix}
+            {i + 1}
+          </span>
+          <div className="pdf-editor-table-col-stepper">
+            <button
+              type="button"
+              className="pdf-editor-table-col-btn"
+              title={decLabel}
+              aria-label={`${decLabel} ${prefix}${i + 1}`}
+              disabled={s <= MIN_TRACK + 0.05}
+              data-testid={`pdf-editor-table-${kind}-dec-${table.id}-${i}`}
+              onClick={() =>
+                onSetSize(i, Math.max(MIN_TRACK, Math.round(s) - TRACK_STEP_PT))
+              }
+            >
+              <Icon name="minus" size={11} />
+            </button>
+            <input
+              type="number"
+              min={MIN_TRACK}
+              step={1}
+              className="pdf-editor-table-col-input"
+              aria-label={`${prefix}${i + 1} pt`}
+              data-testid={`pdf-editor-table-${kind}-input-${table.id}-${i}`}
+              value={drafts[i] ?? String(Math.round(s))}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setDrafts((prev) => {
+                  const next = [...prev];
+                  next[i] = value;
+                  return next;
+                });
+              }}
+              onBlur={() => commitDraft(i)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitDraft(i);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setDrafts((prev) => {
+                    const next = [...prev];
+                    next[i] = String(Math.round(s));
+                    return next;
+                  });
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+            <span className="pdf-editor-table-col-unit">pt</span>
+            <button
+              type="button"
+              className="pdf-editor-table-col-btn"
+              title={incLabel}
+              aria-label={`${incLabel} ${prefix}${i + 1}`}
+              data-testid={`pdf-editor-table-${kind}-inc-${table.id}-${i}`}
+              onClick={() => onSetSize(i, Math.round(s) + TRACK_STEP_PT)}
+            >
+              <Icon name="plus" size={11} />
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -874,6 +1245,9 @@ function DragArea({
   guide,
   content,
   orientation,
+  fullGuide,
+  grabSize = GRAB,
+  badge,
   offset,
   style,
   active,
@@ -889,6 +1263,10 @@ function DragArea({
   /** Rendered instead of the grip/tick, for a handle that lives in the bar. */
   content?: React.ReactNode;
   orientation: "vertical" | "horizontal" | "grip";
+  /** True when the handle already spans the full grid + margin strip. */
+  fullGuide?: boolean;
+  grabSize?: number;
+  badge?: string | null;
   offset: number;
   style: React.CSSProperties;
   active: boolean;
@@ -897,31 +1275,51 @@ function DragArea({
   onEnd: () => void;
 }) {
   const [hover, setHover] = useState(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const onMoveRef = useRef(onMove);
+  const onEndRef = useRef(onEnd);
+  onMoveRef.current = onMove;
+  onEndRef.current = onEnd;
+
+  useEffect(() => () => cleanupRef.current?.(), []);
+
   const lit = hover || active;
   const shift =
     orientation === "vertical"
       ? `translateX(${offset}px)`
       : `translateY(${offset}px)`;
+  const linePos = grabSize / 2 - 1;
   return (
     <div
       data-testid={testid}
       title={label}
       aria-label={label}
       onPointerDown={(e) => {
+        if (e.button !== 0) return;
         e.preventDefault();
         // The stage clears the selection on any press that reaches it.
         e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
+        cleanupRef.current?.();
         onStart(e.clientX, e.clientY, e.altKey);
+        const onWindowMove = (ev: PointerEvent) => {
+          onMoveRef.current(ev.clientX, ev.clientY);
+        };
+        const finish = () => {
+          cleanupRef.current?.();
+          cleanupRef.current = null;
+          onEndRef.current();
+        };
+        window.addEventListener("pointermove", onWindowMove);
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
+        window.addEventListener("blur", finish);
+        cleanupRef.current = () => {
+          window.removeEventListener("pointermove", onWindowMove);
+          window.removeEventListener("pointerup", finish);
+          window.removeEventListener("pointercancel", finish);
+          window.removeEventListener("blur", finish);
+        };
       }}
-      onPointerMove={(e) => {
-        if (active) onMove(e.clientX, e.clientY);
-      }}
-      onPointerUp={(e) => {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-        onEnd();
-      }}
-      onPointerCancel={onEnd}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{
@@ -948,14 +1346,58 @@ function DragArea({
               boxSizing: "border-box",
             }}
           />
+        ) : fullGuide ? (
+          <>
+            <div
+              style={{
+                position: "absolute",
+                ...(orientation === "vertical"
+                  ? { left: linePos, bottom: 0, width: 2, height: MARGIN }
+                  : { top: linePos, left: 0, width: MARGIN, height: 2 }),
+                transform: shift,
+                background: ACCENT,
+                opacity: lit ? 1 : 0.55,
+              }}
+            />
+            {lit && (
+              <div
+                style={{
+                  position: "absolute",
+                  pointerEvents: "none",
+                  ...(orientation === "vertical"
+                    ? { left: linePos, top: 0, width: 2, height: "100%" }
+                    : { top: linePos, left: 0, width: "100%", height: 2 }),
+                  transform: shift,
+                  background: ACCENT,
+                }}
+              />
+            )}
+            {active && badge && (
+              <div
+                className={
+                  orientation === "vertical"
+                    ? "pdf-editor-table-drag-badge pdf-editor-table-drag-badge-col"
+                    : "pdf-editor-table-drag-badge pdf-editor-table-drag-badge-row"
+                }
+                style={{
+                  transform:
+                    orientation === "vertical"
+                      ? `translateX(calc(-50% + ${offset}px))`
+                      : `translateY(calc(-50% + ${offset}px))`,
+                }}
+              >
+                {badge}
+              </div>
+            )}
+          </>
         ) : (
           <>
             <div
               style={{
                 position: "absolute",
                 ...(orientation === "vertical"
-                  ? { left: GRAB / 2 - 1, top: 0, width: 2, height: "100%" }
-                  : { top: GRAB / 2 - 1, left: 0, height: 2, width: "100%" }),
+                  ? { left: linePos, top: 0, width: 2, height: "100%" }
+                  : { top: linePos, left: 0, height: 2, width: "100%" }),
                 transform: shift,
                 background: ACCENT,
                 opacity: lit ? 1 : 0.5,
@@ -968,13 +1410,13 @@ function DragArea({
                   pointerEvents: "none",
                   ...(orientation === "vertical"
                     ? {
-                        left: GRAB / 2 - 1,
+                        left: linePos,
                         bottom: "100%",
                         width: 2,
                         height: guide,
                       }
                     : {
-                        top: GRAB / 2 - 1,
+                        top: linePos,
                         left: "100%",
                         height: 2,
                         width: guide,

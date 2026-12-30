@@ -142,6 +142,24 @@ export class QuickTextStore {
     return box;
   }
 
+  duplicateBox(id: string): QuickTextBox | null {
+    const src = this.boxes.find((b) => b.id === id);
+    if (!src) return null;
+    this.pushUndo();
+    const copy: QuickTextBox = {
+      ...src,
+      id: generateId(),
+      xRatio: clamp(src.xRatio + 0.02, 0, 0.96),
+      yRatio: clamp(src.yRatio + 0.02, 0, 0.96),
+    };
+    this.boxes = [...this.boxes, copy];
+    this.activeBoxId = copy.id;
+    this.lastEditKey = null;
+    this.error = null;
+    this.emit();
+    return copy;
+  }
+
   selectBox(id: string | null): void {
     const pruned = id !== this.activeBoxId ? this.pruneEmptyBoxes(id) : false;
     if (this.activeBoxId === id && !pruned) return;

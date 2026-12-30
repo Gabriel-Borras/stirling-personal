@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useRef,
 } from "react";
+import { flushSync } from "react-dom";
 import { WorkbenchType, getDefaultWorkbench } from "@editor/types/workbench";
 import { ToolId, isValidToolId } from "@editor/types/toolId";
 import { useToolRegistry } from "@editor/contexts/ToolRegistryContext";
@@ -90,6 +91,8 @@ export interface NavigationWarningHandlers {
   onApplyAndContinue?: () => Promise<void>;
   onExportAndContinue?: () => Promise<void>;
   onDiscardAndContinue?: () => Promise<void>;
+  /** Return true when auto-applying on navigation would be destructive and requires confirmation. */
+  requiresConfirmation?: () => boolean;
 }
 
 // Navigation context actions interface
@@ -160,6 +163,42 @@ export const NavigationProvider: React.FC<{
   const navigationWarningHandlersRef = useRef<NavigationWarningHandlers | null>(
     null,
   );
+  const autoCommittingRef = useRef(false);
+
+  const navigateWithGuard = useCallback((navigationFn: () => void) => {
+    const handlers = navigationWarningHandlersRef.current;
+    const apply = handlers?.onApplyAndContinue;
+    if (apply && !handlers.requiresConfirmation?.()) {
+      if (autoCommittingRef.current) return;
+      autoCommittingRef.current = true;
+      void (async () => {
+        try {
+          await apply();
+          // Compound navigation can invoke more guards; they must see the resolved edits.
+          flushSync(() => {
+            dispatch({
+              type: "SET_UNSAVED_CHANGES",
+              payload: { hasChanges: false },
+            });
+          });
+          navigationFn();
+        } catch (error) {
+          console.error("Auto-apply before navigating failed:", error);
+          dispatch({
+            type: "SET_UNSAVED_CHANGES",
+            payload: { hasChanges: true },
+          });
+        } finally {
+          autoCommittingRef.current = false;
+        }
+      })();
+      return;
+    }
+
+    dispatch({ type: "SET_UNSAVED_CHANGES", payload: { hasChanges: true } });
+    dispatch({ type: "SET_PENDING_NAVIGATION", payload: { navigationFn } });
+    dispatch({ type: "SHOW_NAVIGATION_WARNING", payload: { show: true } });
+  }, []);
 
   // Memoize individual callbacks
   const setWorkbench = useCallback(
@@ -187,13 +226,6 @@ export const NavigationProvider: React.FC<{
           hasUnsavedChanges);
 
       if (leavingWorkbenchWithChanges) {
-        // Update state to reflect unsaved changes so modal knows
-        if (!state.hasUnsavedChanges) {
-          dispatch({
-            type: "SET_UNSAVED_CHANGES",
-            payload: { hasChanges: true },
-          });
-        }
         const performWorkbenchChange = () => {
           // When leaving a custom workbench, clear the selected tool
           console.log("[NavigationContext] performWorkbenchChange executing", {
@@ -218,16 +250,12 @@ export const NavigationProvider: React.FC<{
             dispatch({ type: "SET_WORKBENCH", payload: { workbench } });
           }
         };
-        dispatch({
-          type: "SET_PENDING_NAVIGATION",
-          payload: { navigationFn: performWorkbenchChange },
-        });
-        dispatch({ type: "SHOW_NAVIGATION_WARNING", payload: { show: true } });
+        navigateWithGuard(performWorkbenchChange);
       } else {
         dispatch({ type: "SET_WORKBENCH", payload: { workbench } });
       }
     },
-    [state.workbench, state.hasUnsavedChanges],
+    [state.workbench, state.hasUnsavedChanges, navigateWithGuard],
   );
 
   const restoreWorkbench = useCallback((workbench: WorkbenchType) => {
@@ -263,11 +291,7 @@ export const NavigationProvider: React.FC<{
             payload: { toolId, workbench },
           });
         };
-        dispatch({
-          type: "SET_PENDING_NAVIGATION",
-          payload: { navigationFn: performWorkbenchChange },
-        });
-        dispatch({ type: "SHOW_NAVIGATION_WARNING", payload: { show: true } });
+        navigateWithGuard(performWorkbenchChange);
       } else {
         dispatch({
           type: "SET_TOOL_AND_WORKBENCH",
@@ -275,7 +299,7 @@ export const NavigationProvider: React.FC<{
         });
       }
     },
-    [state.workbench, state.hasUnsavedChanges],
+    [state.workbench, state.hasUnsavedChanges, navigateWithGuard],
   );
 
   const setHasUnsavedChanges = useCallback((hasChanges: boolean) => {
@@ -330,11 +354,9 @@ export const NavigationProvider: React.FC<{
         return;
       }
 
-      dispatch({ type: "SET_UNSAVED_CHANGES", payload: { hasChanges: true } });
-      dispatch({ type: "SET_PENDING_NAVIGATION", payload: { navigationFn } });
-      dispatch({ type: "SHOW_NAVIGATION_WARNING", payload: { show: true } });
+      navigateWithGuard(navigationFn);
     },
-    [state.hasUnsavedChanges],
+    [state.hasUnsavedChanges, navigateWithGuard],
   );
 
   const confirmNavigation = useCallback(() => {
@@ -414,16 +436,17 @@ export const NavigationProvider: React.FC<{
         state.selectedTool &&
         state.selectedTool !== toolId
       ) {
-        dispatch({
-          type: "SET_PENDING_NAVIGATION",
-          payload: { navigationFn: performToolSelect },
-        });
-        dispatch({ type: "SHOW_NAVIGATION_WARNING", payload: { show: true } });
+        navigateWithGuard(performToolSelect);
       } else {
         performToolSelect();
       }
     },
-    [toolRegistry, state.hasUnsavedChanges, state.selectedTool],
+    [
+      toolRegistry,
+      state.hasUnsavedChanges,
+      state.selectedTool,
+      navigateWithGuard,
+    ],
   );
 
   // Memoize the actions object to prevent unnecessary context updates

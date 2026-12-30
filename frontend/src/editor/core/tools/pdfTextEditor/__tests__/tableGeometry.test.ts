@@ -10,7 +10,13 @@ import {
   moveColumnEdge,
   moveRowEdge,
   resizeColumnTrack,
+  resizeColumnWidth,
+  resizeFirstColumnLeft,
   resizeRowTrack,
+  resizeRowHeight,
+  resizeFirstRowTop,
+  equalizeColumnEdges,
+  equalizeRowEdges,
   scaleColumnEdges,
   scaleRowEdges,
   MIN_TRACK,
@@ -155,5 +161,55 @@ describe("tableGeometry", () => {
     const edges = [700, 680, 660, 640];
     expect(resizeRowTrack(edges, 1, 670)).toEqual([700, 670, 650, 630]);
     expect(resizeRowTrack(edges, 1, 9999)[1]).toBe(700 - MIN_TRACK);
+  });
+
+  it("resizes the first column from its left edge without shifting following edges", () => {
+    const edges = [100, 200, 300];
+    expect(resizeFirstColumnLeft(edges, 140)).toEqual([140, 200, 300]);
+    expect(resizeFirstColumnLeft(edges, 500)).toEqual([
+      200 - MIN_TRACK,
+      200,
+      300,
+    ]);
+  });
+
+  it("sets a specific column width and clamps to the minimum", () => {
+    const edges = [100, 200, 300, 400];
+    expect(resizeColumnWidth(edges, 1, 60)).toEqual([100, 200, 260, 360]);
+    expect(resizeColumnWidth(edges, 0, 2)).toEqual([
+      100,
+      100 + MIN_TRACK,
+      200 + MIN_TRACK,
+      300 + MIN_TRACK,
+    ]);
+  });
+
+  it("equalizes column widths across the existing table span", () => {
+    expect(equalizeColumnEdges([100, 160, 210, 400])).toEqual([
+      100, 200, 300, 400,
+    ]);
+  });
+
+  it("resizes the first row from its top edge without shifting following edges", () => {
+    const edges = [700, 670, 640];
+    expect(resizeFirstRowTop(edges, 685)).toEqual([685, 670, 640]);
+    expect(resizeFirstRowTop(edges, 500)).toEqual([670 + MIN_TRACK, 670, 640]);
+  });
+
+  it("sets a specific row height and clamps to the minimum", () => {
+    const edges = [700, 670, 640, 610];
+    expect(resizeRowHeight(edges, 1, 15)).toEqual([700, 670, 655, 625]);
+    expect(resizeRowHeight(edges, 0, 2)).toEqual([
+      700,
+      700 - MIN_TRACK,
+      670 - MIN_TRACK,
+      640 - MIN_TRACK,
+    ]);
+  });
+
+  it("equalizes row heights across the existing table span", () => {
+    expect(equalizeRowEdges([700, 690, 660, 610])).toEqual([
+      700, 670, 640, 610,
+    ]);
   });
 });

@@ -137,6 +137,10 @@ function InlineTextBoxItem({
       } else if (key === "u") {
         event.preventDefault();
         store.toggleUnderline(box.id);
+      } else if (key === "d") {
+        event.preventDefault();
+        event.stopPropagation();
+        store.duplicateBox(box.id);
       }
     }
   };
